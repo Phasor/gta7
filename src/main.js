@@ -1546,7 +1546,7 @@ chatBox.maxLength = 80;
 chatBox.placeholder = 'Type what you want to say, then press Enter  (Esc to cancel)';
 chatBox.style.cssText = 'display:none;position:fixed;left:50%;bottom:200px;transform:translateX(-50%);width:440px;max-width:80%;font:16px system-ui,sans-serif;padding:10px 13px;border-radius:9px;border:2px solid #f3e6c0;background:rgba(28,34,22,0.96);color:#f3e9d2;outline:none';
 document.body.appendChild(chatBox);
-let chatOpen = false, chatWith = null, talkable = null, me = null;
+let chatOpen = false, chatWith = null, talkable = null, me = null, phoneTalk = false;
 function openChat(who) {
   chatOpen = true;
   chatWith = who;
@@ -1558,11 +1558,13 @@ function openChat(who) {
 }
 function closeChat() {
   if (codeEntry) { codeEntry = false; chatBox.maxLength = 80; chatBox.placeholder = 'Type what you want to say, then press Enter  (Esc to cancel)'; }
+  phoneTalk = false;
   chatOpen = false;
   chatBox.style.display = 'none';
   chatBox.blur();
 }
 function sayIt() {
+  if (phoneTalk) { const typed = chatBox.value.trim().slice(0, 80); closeChat(); return phoneSay(typed); } // he was typing to a friend on the phone
   if (codeEntry) { const typed = chatBox.value.trim().toUpperCase(); closeChat(); return tryCode(typed); } // it was the vault's keypad he was typing into
   const text = chatBox.value.trim().slice(0, 80), who = chatWith;
   closeChat();
@@ -1585,6 +1587,13 @@ chatBox.addEventListener('keydown', (e) => {
 });
 chatBox.addEventListener('keyup', (e) => e.stopPropagation());
 function updateTalk(dt) {
+  if (testView.has('phonesay') && !updateTalk.rang) { // ?phonesay=hello: on the phone to a friend, saying that
+    updateTalk.rang = true;
+    if (!friends.length) friends.push('Marcus');
+    setPhone(true);
+    call = { name: friends[0], lines: [[friends[0], 'Hey! Good to hear from you.']] };
+    for (const line of testView.get('phonesay').split('|')) phoneSay(line, true);
+  }
   if (testView.has('say') && !updateTalk.said && talkable) { updateTalk.said = true; chatWith = talkable; chatBox.value = testView.get('say'); sayIt(); } // ?say=hello says it to whoever is in front of him
   if (testView.has('crowdsim') && !updateTalk.sim && npcs.length && player.bones) { // ?crowdsim runs a minute of street life at once and reports on it
     updateTalk.sim = true;
@@ -2881,7 +2890,7 @@ function buyRound() {
 // Somebody is only a friend if you asked them (press T, and say something like "be my friend") and
 // they said yes. Friends go in the phone. Press P to take it out, and a number to ring one.
 const friends = (saved.friends || []).slice(0, 9);
-let phoneOpen = false, phoneNote = '';
+let phoneOpen = false, phoneNote = '', call = null; // call: the friend on the line, and what has been said
 const giftDay = {};
 const phoneEl = overlay('display:none;right:26px;bottom:150px;width:250px;min-height:330px;box-sizing:border-box;background:#101216;border:3px solid #3a3f48;border-radius:26px;padding:16px 14px;color:#e6e8ea;font-size:14px;z-index:6;box-shadow:0 6px 20px rgba(0,0,0,0.6)');
 function addFriend(name) {
@@ -2900,34 +2909,102 @@ function drawPhone() {
     ${weatherLine()}
     <div style="font-size:18px;font-weight:bold;margin:8px 0 6px">Friends</div>${list}
     <div style="min-height:70px;margin-top:10px;padding:8px;background:#1b1f27;border-radius:10px;color:#ffe9a0">${phoneNote}</div>
-    <div style="margin-top:8px;font-size:11px;opacity:0.6;text-align:center">${friends.length ? 'Press a number to call · ' : ''}P to put it away</div>`;
+    <div style="margin-top:8px;font-size:11px;opacity:0.6;text-align:center">${call ? '<b style="color:#8fe08f">T to talk back</b> · H to hang up · ' : friends.length ? 'Press a number to call · ' : ''}P to put it away</div>`;
 }
 function setPhone(open) {
   if (open && ((driving && truck.plane) || trip || jailed > 0 || chatOpen)) return;
   phoneOpen = open;
   phoneEl.style.display = open ? 'block' : 'none';
+  call = null;
   if (open) { phoneNote = ''; sfx('click'); drawPhone(); }
 }
 const PHONE_LINES = ['Hey! Good to hear from you.', 'I am at the beach. Come down some time.', 'Did you hear? Somebody cracked the vault at Gator Bank.', 'Stay away from the Sharks. Bad news.',
   'Iron Vic is still unbeaten at the Fight Club, you know.', 'The fishing off the pier is good today.', 'Check the flag before you swim. I mean it.', 'You should fly out to Jamaica some time.',
   'I am stuck at work. Call me later?', 'Lucky Palm took all my money again.', 'What are you up to? Nothing illegal, I hope.', 'Fix-It Garage did my car for ten bucks a dent. Bargain.'];
+// What a friend says back down the phone.
+const clean = (text) => text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const heard = (text, words) => words.some((word) => new RegExp('(^|[^a-z])' + word).test(text));
+const any = (list) => list[Math.floor(Math.random() * list.length)];
+function friendReply(name, said) {
+  const text = said.toLowerCase();
+  if (heard(text, ['stupid', 'idiot', 'ugly', 'hate you', 'shut up', 'dumb', 'loser', 'moron', 'fool', 'clown'])) return { text: any(['Wow. Call me back when you are in a better mood.', 'That is how you talk to a friend? Bye.']), end: true };
+  if (heard(text, ['bye', 'goodbye', 'see you', 'see ya', 'later', 'gotta go', 'got to go'])) return { text: any(['Later! Stay out of trouble.', 'Bye! Call any time.', 'See you around.']), end: true };
+  if (heard(text, ['money', 'broke', 'lend', 'cash', 'loan', 'bucks', 'poor'])) {
+    if (giftDay[name] === day) return { text: 'I already helped you out today! Try the cash machine, your wages might be in.' };
+    giftDay[name] = day;
+    return { text: 'Say no more. I am sending you G$ 20. Pay me back some day.', gift: 20 };
+  }
+  if (heard(text, ['hi', 'hello', 'hey', 'yo', 'sup', 'whats up', "what's up", 'wagwan'])) return { text: any(['Hey you! What is going on?', 'Yo! Good to hear your voice.', 'Hey! I was just thinking about you.']) };
+  if (heard(text, ['how are you', 'how r u', 'you ok', 'you good', 'hows it going', "how's it going"])) return { text: any(['All good here. You?', 'Cannot complain. The sun is out.', 'Tired, but alive. And you?']) };
+  if (heard(text, ['good', 'fine', 'great', 'ok', 'okay', 'not bad'])) return { text: any(['Glad to hear it.', 'Good, good.', 'That is what I like to hear.']) };
+  if (heard(text, ['where are you', 'where r u', 'where you at'])) return { text: any(['At home, feet up.', 'Down at the beach.', 'At work. Do not tell the boss I am on the phone.']) };
+  if (heard(text, ['what are you doing', 'what you doing', 'wyd', 'up to'])) return { text: any(['Nothing much. Watching the boats.', 'Cooking. Badly.', 'Just got back from a run.']) };
+  if (heard(text, ['weather', 'storm', 'hurricane', 'rain', 'wind'])) return { text: storm > 0.2 ? 'It is wild out there! Stay indoors until it blows over.' : 'Check the top of your phone, it warns you before a hurricane comes.' };
+  if (heard(text, ['jail', 'prison', 'police', 'cop', 'arrest', 'wanted'])) return { text: any(['Again?! Pay the bail and keep your head down.', 'Stay away from the police. They shoot if you run.']) };
+  if (heard(text, ['job', 'work', 'earn'])) return { text: any(['Fish off the pier and sell the catch. Honest money.', 'Your wages come in at the cash machine. Go check.', 'They take bets at the Fight Club, if you can throw a punch.']) };
+  if (heard(text, ['sick', 'ill', 'hurt', 'fever', 'doctor', 'bitten', 'bite'])) return { text: 'Get to a doctor! There is a clinic at the end of Main Street in Kingston.' };
+  if (heard(text, ['jamaica', 'cuba', 'island', 'miami', 'fly', 'plane', 'boat'])) return { text: any(['Take a speed boat round Jamaica, it is the best way to see it.', 'Cuba has those lovely old cars. Go have a look.', 'Buy a ticket at the airport and just go.']) };
+  if (heard(text, ['meet', 'come over', 'hang out', 'beer', 'drink', 'party'])) return { text: any(['I am in! First round is on you.', 'Not tonight, but soon. Promise.', 'Irie Beach Bar on Jamaica. Best spot there is.']) };
+  if (heard(text, ['thank', 'thx', 'cheers'])) return { text: any(['Any time.', 'That is what friends are for.']) };
+  if (heard(text, ['love you', 'miss you', 'best friend'])) return { text: any(['Aww. You too, you big softie.', 'Best friends. Always.']) };
+  if (heard(text, ['sorry', 'my bad'])) return { text: 'Forget about it. We are good.' };
+  if (heard(text, ['your name', 'who is this', 'who are you'])) return { text: 'It is ' + name + '! You called me, remember?' };
+  if (heard(text, ['haha', 'lol', 'funny', 'joke'])) return { text: any(['Ha! You crack me up.', 'Hahaha. Stop it.']) };
+  if (text.includes('?')) return { text: any(['Good question. No idea.', 'Hmm. I would have to think about that.', 'Why are you asking me? Ha.', 'Maybe. Who knows.']) };
+  return { text: any(['Ha, yeah.', 'Tell me about it.', 'Really? Go on.', 'Mm-hm.', 'No way.', 'I hear you.']) };
+}
+function showCall() {
+  phoneNote = `<div style="font-size:11px;color:#8fe08f;margin-bottom:4px">On the phone with ${call.name}</div>` + call.lines.slice(-4).map(([who, line]) => `<div style="margin:3px 0;${who ? '' : 'color:#bfe3ff;text-align:right'}"><b>${who || 'You'}:</b> ${clean(line)}</div>`).join('');
+  drawPhone();
+}
+function hangUp(note) {
+  call = null;
+  phoneNote = note;
+  if (phoneOpen) drawPhone();
+}
+function phoneSay(text, atOnce) {
+  if (!text || !call || !phoneOpen) return;
+  const line = call;
+  line.lines.push([null, text]);
+  showCall();
+  const answer = () => { // they take a moment, then answer
+    if (call !== line || !phoneOpen) return;
+    const reply = friendReply(line.name, text);
+    line.lines.push([line.name, reply.text]);
+    if (reply.gift) { money += reply.gift; showMoney(); sfx('coin'); persist(); }
+    showCall();
+    if (reply.end) setTimeout(() => { if (call === line) hangUp(`${line.name} hung up.`); }, 2500);
+  };
+  if (atOnce) answer(); else setTimeout(answer, 1000);
+}
 function phoneKey(code) {
+  if (call && code === 'KeyT') { // talk back: type it
+    chatOpen = true; phoneTalk = true; chatWith = null;
+    keys.clear();
+    chatBox.value = '';
+    chatBox.style.display = 'block';
+    setTimeout(() => chatBox.focus(), 0); // (after this key press, so the T does not land in the box)
+    return;
+  }
+  if (call && code === 'KeyH') { sfx('click'); return hangUp('Call ended.'); }
   const name = friends[['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9'].indexOf(code)];
   if (!name) return;
+  call = null;
   sfx('megaphone');
   phoneNote = `Calling ${name}…`;
   drawPhone();
   setTimeout(() => {
-    if (!phoneOpen) return;
-    if (Math.random() < 0.12) phoneNote = `${name} does not pick up.`;
-    else if (giftDay[name] !== day && Math.random() < 0.3) { // a real friend helps out, once a day at most
+    if (!phoneOpen || call) return;
+    if (Math.random() < 0.12) { phoneNote = `${name} does not pick up.`; return drawPhone(); }
+    call = { name, lines: [] }; // they picked up: now you can talk back
+    if (giftDay[name] !== day && Math.random() < 0.3) { // a real friend helps out, once a day at most
       giftDay[name] = day;
       money += 20;
       showMoney(); persist();
       sfx('coin');
-      phoneNote = `<b>${name}:</b> "You sound broke. I am sending you G$ 20. Do not spend it all at the casino."`;
-    } else phoneNote = `<b>${name}:</b> "${PHONE_LINES[Math.floor(Math.random() * PHONE_LINES.length)]}"`;
-    drawPhone();
+      call.lines.push([name, 'You sound broke. I am sending you G$ 20. Do not spend it all at the casino.']);
+    } else call.lines.push([name, PHONE_LINES[Math.floor(Math.random() * PHONE_LINES.length)]]);
+    showCall();
   }, 1500);
 }
 
