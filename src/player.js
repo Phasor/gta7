@@ -585,8 +585,8 @@ export function updatePlayer(player, input, cameraYaw, dt, halfMap) {
     b.handL.getWorldPosition(jointSpot);
     limbDirection.copy(jointSpot).sub(shoulderSpot).normalize();
     b.head.getWorldPosition(aimDirection);       // his mouth: a little above and in front of the base of the head
-    aimDirection.y -= 0.05;
-    aimDirection.add(forwards.set(0, 0, 0.14).applyQuaternion(group.quaternion)).sub(shoulderSpot).normalize();
+    aimDirection.y += -0.05 + 0.15 * (input.tilt || 0);  // (higher and further out when he tips a bottle up, so its neck comes down into his mouth)
+    aimDirection.add(forwards.set(0, 0, 0.14 + 0.07 * (input.tilt || 0)).applyQuaternion(group.quaternion)).sub(shoulderSpot).normalize();
     aimTurn.setFromUnitVectors(limbDirection, aimDirection);
     turnBoneBy(b.foreArmL, aimTurn.slerpQuaternions(NO_TURN, aimTurn.clone(), s));
   }

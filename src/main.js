@@ -13,6 +13,7 @@ import { createNeighbourhood } from './neighbourhood.js';
 import { createGunShop, updateGunShop } from './gunshop.js';
 import { createCity, updateCity, WHEEL, REDS } from './city.js';
 import { sfx, updateSound } from './sound.js';
+import { createRadios, updateRadio, nextStation, stationName, radioState } from './radio.js';
 import { createSea, updateSea, updateJetSkis, jetSkiNear, seaLanding, fishingBoatNear, castOff, leaveFishingBoat, updateFishingBoat, climbAboardSpot, onBoat } from './sea.js';
 import { createTurfs, updateTurfs } from './gangs.js';
 import { makeFish, rollCatch, createFishStall, SHOW_LENGTH } from './fishing.js';
@@ -32,7 +33,7 @@ import { createMap, updateMap, toggleMap } from './map.js';
 import { createAirport, updateAirport, updatePlane, resetPlane } from './airport.js';
 import { createCuba } from './cuba.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
-import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, wind } from './world.js';
+import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind } from './world.js';
 import { createGun, updateGun, fireGun, createDisplayGun, setWeapon, emitSmoke, emitBloodMist } from './gun.js';
 import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug } from './npc.js';
 
@@ -402,7 +403,7 @@ function swallow() {
 const DRINK_TIME = 4.6, CAP_OFF = 1.15, GULP = 2.5;
 let drinking = 0, drinkLift = 0, drinkTilt = 0, capOn = true, capLife = 0;
 const ease = (from, to, t) => { const u = Math.min(1, Math.max(0, (t - from) / (to - from))); return u * u * (3 - 2 * u); }; // a soft start and a soft stop
-const capSpeed = new THREE.Vector3();
+const capSpeed = new THREE.Vector3(), lipSpot = new THREE.Vector3();
 const beerBottle = new THREE.Group();
 beerBottle.rotation.order = 'YXZ';
 {
@@ -463,7 +464,20 @@ function updateDrinking(dt) {
   player.bones.handL.getWorldPosition(beerBottle.position);
   beerBottle.position.add(forward(0.06));
   beerBottle.position.y += 0.02 * player.smokeLift;
-  beerBottle.rotation.set(-player.smokeLift * (1.15 + 0.75 * drinkTilt), facing, 0);
+  const pitch = player.smokeLift * (1.15 + 0.75 * drinkTilt);
+  beerBottle.rotation.set(-pitch, facing, 0);
+  // Whenever the bottle is up at his face, its top is put right between his lips (which rise as his head tips back).
+  const atMouth = ease(0.55, 0.95, player.smokeLift);
+  if (atMouth > 0) {
+    const back = 0.45 * drinkTilt, lipY = 0.035 * Math.cos(back) + 0.105 * Math.sin(back), lipZ = 0.105 * Math.cos(back) - 0.035 * Math.sin(back);
+    player.bones.head.getWorldPosition(lipSpot);
+    lipSpot.y += lipY;
+    lipSpot.add(forward(lipZ - 0.012));
+    const neck = (capOn ? 0.19 : 0.172) * beerBottle.scale.y; // from the middle of the bottle to its top
+    lipSpot.y -= Math.cos(pitch) * neck;
+    lipSpot.add(forward(Math.sin(pitch) * neck));
+    beerBottle.position.lerp(lipSpot, atMouth);
+  }
   if (drinking <= 0) beerBottle.visible = false;
 }
 function eat() {
@@ -1613,7 +1627,7 @@ function updateTalk(dt) {
     setTimeout(() => {
       for (let frame = 0; frame < Number(testView.get('sim')); frame++) step(1 / 30);
       const p = player.group.position;
-      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
+      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
     }, 0);
   }
   if (chatOpen) { // while he is typing, nothing else happens, and they wait to hear it
@@ -2886,6 +2900,12 @@ function buyRound() {
   toast('Winston lines up cold island lagers. Everybody drinks with you. (They like you now: try asking one to be your friend.)');
 }
 
+// --- Radios on the beaches: one under an umbrella at Palm Beach, one on the Irie Beach Bar ---
+createRadios(scene, [
+  { x: seaParts.shoreX - 10.4, y: 0.15, z: 29.3, facing: 1.9, station: 0 },
+  { x: airport.barSpot.x + 0.9, y: floorAt(new THREE.Vector3(airport.barSpot.x, 0, airport.barSpot.z)) + 1.1, z: airport.barSpot.z - 1.6, facing: 0, station: 1 },
+]);
+
 // --- The phone, and friends ---------------------------------------------------------------------------
 // Somebody is only a friend if you asked them (press T, and say something like "be my friend") and
 // they said yes. Friends go in the phone. Press P to take it out, and a number to ring one.
@@ -3308,6 +3328,7 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyM') toggleMap(gameMap);
     if (e.code === 'KeyP') setPhone(!phoneOpen);
     if (e.code === 'KeyB') useSpray();
+    if (e.code === 'KeyN' && driving && !truck.plane) { sfx('click'); toast(`♪ ${nextStation()}`); } // the car radio
     if (e.code === 'KeyX') startKick();
     if (e.code === 'KeyZ') startThrow();
     if (e.code === 'KeyQ') { // draw or put away the gun
@@ -3977,6 +3998,11 @@ function step(dt) {
   sky.material.uniforms.time.value = time;
   updateDaylight(dt);
   const here = player.group.position;
+  const inCar = driving && !truck.plane;
+  if (inCar && !updateRadio.wasInCar) toast(`♪ ${stationName()}  ·  N changes the station`);
+  updateRadio.wasInCar = inCar;
+  updateRadio(dt, { inCar, position: here });
+  if (testView.has('soundtest') && Math.floor(time / 3) !== updateRadio.said) { updateRadio.said = Math.floor(time / 3); console.log('RADIO ' + radioState()); } // ?soundtest reports what is playing
   updateSound(dt, {
     position: here,
     onFoot: !driving && !boating && player.downTime < 0 && jailed <= 0,

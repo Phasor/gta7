@@ -129,6 +129,9 @@ const SOUNDS = {
   cricket: () => { for (let i = 0; i < 3; i++) tone(4300, 0.035, { volume: 0.012, delay: i * 0.055 }); },
 };
 
+// For the radio: the sound output, once it is running.
+export const audioOut = () => (ctx && ctx.state === 'running' ? { ctx, master } : null);
+
 // Play a sound effect by name.
 export function sfx(name) {
   if (!ctx || ctx.state !== 'running') return;
