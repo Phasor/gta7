@@ -32,6 +32,7 @@ import { createTraffic, updateTraffic, createIslandTraffic, updateIslandTraffic 
 import { createMap, updateMap, toggleMap } from './map.js';
 import { createAirport, updateAirport, updatePlane, resetPlane } from './airport.js';
 import { createCuba } from './cuba.js';
+import { createFootball, updateFootball } from './football.js';
 import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
 import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind, sea as seaNow, swellAt } from './world.js';
@@ -268,7 +269,7 @@ const BEERS = [
 ];
 const TILLS = { mart: { title: "Sunny's Mart", greeting: 'Anything else?', items: MART }, beer: { title: 'Cold Ones Beer Shop', greeting: 'What are you drinking?', items: BEERS } };
 let till = TILLS.mart; // the shop whose counter he is at
-const bag = Object.assign({ lighter: 0, cigarettes: 0, beer: 0, snacks: 0, spray: 0, crate: 0 }, saved.bag);
+const bag = Object.assign({ lighter: 0, cigarettes: 0, beer: 0, boom: 0, snacks: 0, spray: 0, crate: 0 }, saved.bag);
 const bagEl = overlay('right:18px;top:58px;font-size:15px;color:#f3e9d2;background:rgba(40,30,20,0.65);padding:5px 12px;border-radius:8px');
 function showBag() {
   const parts = [];
@@ -278,6 +279,7 @@ function showBag() {
   if (bag.lighter) parts.push('Lighter');
   if (bag.cigarettes) parts.push(`${bag.cigarettes} cigarette${bag.cigarettes > 1 ? 's' : ''}`);
   if (bag.beer) parts.push(`${bag.beer} beer${bag.beer > 1 ? 's' : ''}`);
+  if (bag.boom) parts.push(`${bag.boom} Boom`);
   if (bag.snacks) parts.push(`${bag.snacks} snack${bag.snacks > 1 ? 's' : ''}`);
   if (bag.fish?.length) parts.push(`${bag.fish.length} fish`);
   if (bag.iguanas) parts.push(`${bag.iguanas} iguana${bag.iguanas > 1 ? 's' : ''}`);
@@ -385,11 +387,35 @@ function drink() {
   smoking = 0;
   drinking = DRINK_TIME;
   capOn = true;
+  boomInHand = false;
+  bottleLabel.material = beerLabel;
+}
+// A bottle of Boom: drunk just like a beer, cap and all, but it is half as strong again.
+let boomInHand = false;
+function drinkBoom() {
+  if (!bag.boom) return toast('You have no Boom. Junior\'s cold drinks stall and Miss Lou\'s Grocery in Kingston sell it, two Jamaican dollars a bottle.');
+  if (drinking > 0) return; // still on the last one
+  bag.boom--;
+  showBag(); persist();
+  boomInHand = true;
+  if (driving || boating || !player.bones) return swallow();
+  smoking = 0;
+  drinking = DRINK_TIME;
+  capOn = true;
+  bottleLabel.material = boomLabel;
 }
 // One or two beers do nothing. The third (and any after it) makes him drunk. He sobers up by one beer a minute.
 let beersInHim = 0, soberTimer = 0;
 function swallow() {
   sfx('drink');
+  if (boomInHand) { // a Boom: two of them and he is drunk
+    boomInHand = false;
+    beersInHim += 1.5;
+    soberTimer = 60;
+    if (beersInHim >= 3) { tipsy = Math.min(90, tipsy + 30); toast('BOOM. That one did it: you are drunk, and everything is going wobbly.'); }
+    else toast('You knock back a Boom. Sweet, and stronger than it tastes. One more and you will be drunk.');
+    return;
+  }
   beersInHim++;
   soberTimer = 60;
   if (beersInHim >= 3) {
@@ -405,6 +431,21 @@ const DRINK_TIME = 4.6, CAP_OFF = 1.15, GULP = 2.5;
 let drinking = 0, drinkLift = 0, drinkTilt = 0, capOn = true, capLife = 0;
 const ease = (from, to, t) => { const u = Math.min(1, Math.max(0, (t - from) / (to - from))); return u * u * (3 - 2 * u); }; // a soft start and a soft stop
 const capSpeed = new THREE.Vector3(), lipSpot = new THREE.Vector3();
+// Its label: plain cream for a beer, and for a Boom a yellow one with BOOM across it in red (twice, so it shows from any side).
+const beerLabel = new THREE.MeshStandardMaterial({ color: 0xf2e6c0, roughness: 0.8 });
+const boomLabel = (() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256; canvas.height = 64;
+  const ink = canvas.getContext('2d');
+  ink.fillStyle = '#ffd21a'; ink.fillRect(0, 0, 256, 64);
+  ink.fillStyle = '#d9141e'; ink.fillRect(0, 0, 256, 7); ink.fillRect(0, 57, 256, 7);
+  ink.font = '900 40px Arial Black, Impact, sans-serif'; ink.textAlign = 'center'; ink.textBaseline = 'middle';
+  for (const x of [64, 192]) { ink.fillStyle = '#16181c'; ink.fillText('BOOM', x + 2, 34); ink.fillStyle = '#d9141e'; ink.fillText('BOOM', x, 32); }
+  const picture = new THREE.CanvasTexture(canvas);
+  picture.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: picture, roughness: 0.6 });
+})();
+let bottleLabel = null;
 const beerBottle = new THREE.Group();
 beerBottle.rotation.order = 'YXZ';
 {
@@ -418,7 +459,7 @@ beerBottle.rotation.order = 'YXZ';
   piece(0.03, 0.03, 0.13, 0);                                                              // the hand holds it round the middle
   piece(0.012, 0.03, 0.05, 0.09);
   piece(0.012, 0.012, 0.06, 0.145);
-  piece(0.0305, 0.0305, 0.06, 0, new THREE.MeshStandardMaterial({ color: 0xf2e6c0, roughness: 0.8 })); // label
+  bottleLabel = piece(0.0305, 0.0305, 0.06, 0, beerLabel); // label
 }
 const capMaterial = new THREE.MeshStandardMaterial({ color: 0xd9a83a, roughness: 0.3, metalness: 0.7 });
 const bottleCap = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.012, 12), capMaterial);
@@ -430,7 +471,8 @@ const flyingCap = new THREE.Mesh(bottleCap.geometry, capMaterial);
 flyingCap.visible = false;
 scene.add(beerBottle, flyingCap);
 function updateDrinking(dt) {
-  if (testView.has('drink')) drinking = DRINK_TIME - Number(testView.get('drink')); // ?drink=seconds holds him part-way through
+  if (testView.has('drink')) drinking = DRINK_TIME - Number(testView.get('drink'));
+  if (testView.has('boom')) bottleLabel.material = boomLabel; // ?drink=3&boom: it is a bottle of Boom // ?drink=seconds holds him part-way through
   if (capLife > 0) { // the cap he spat out, tumbling to the ground
     capLife -= dt;
     capSpeed.y -= 9.8 * dt;
@@ -440,7 +482,7 @@ function updateDrinking(dt) {
     if (flyingCap.position.y < ground) { flyingCap.position.y = ground; capSpeed.set(0, 0, 0); flyingCap.rotation.x = 0; }
     flyingCap.visible = capLife > 0;
   }
-  if (beersInHim > 0 && (soberTimer -= dt) <= 0) { beersInHim--; soberTimer = 60; } // sobering up
+  if (beersInHim > 0 && (soberTimer -= dt) <= 0) { beersInHim = Math.max(0, beersInHim - 1); soberTimer = 60; } // sobering up
   if (drinking <= 0 || !player.bones) { drinkLift = 0; drinkTilt = 0; beerBottle.visible = false; return; }
   const before = DRINK_TIME - drinking;
   drinking -= dt;
@@ -1615,6 +1657,7 @@ chatBox.addEventListener('keydown', (e) => {
 });
 chatBox.addEventListener('keyup', (e) => e.stopPropagation());
 function updateTalk(dt) {
+  if (testView.has('banana') && !updateTalk.fruit && player.bones) { updateTalk.fruit = true; const b = scene.userData.bananas[Number(testView.get('kind')) || 0] || scene.userData.bananas[2], off = Number(testView.get('banana')) || 2.4; player.group.position.set(b.x + off, terrainAt(b.x + off, b.z + off), b.z + off); } // ?banana stands him by a banana plant
   if (testView.has('ambulance') && !updateTalk.aid && player.bones) { updateTalk.aid = true; rescue = { time: 0, came: false }; }                 // ?ambulance: one is on its way
   if (testView.has('report') && !updateTalk.told && player.bones && reportable()) { updateTalk.told = true; setPhone(true); callPolice(); if (call?.report) policeChoice(testView.get('report') === 'arrest' ? 'arrest' : 'wanted'); } // ?report=arrest
   if (testView.has('phonesay') && !updateTalk.rang) { // ?phonesay=hello: on the phone to a friend, saying that
@@ -1643,7 +1686,7 @@ function updateTalk(dt) {
     setTimeout(() => {
       for (let frame = 0; frame < Number(testView.get('sim')); frame++) step(1 / 30);
       const p = player.group.position;
-      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} reports ${reports.map((one) => one.kind + ":" + one.npc.state + ":" + one.time.toFixed(0)).join(",") || "none"} people ${npcs.filter((one) => !one.away).length} twister ${twister.strength.toFixed(2)} wrecked ${airport.cottages.filter((one) => one.wrecked).length} flood ${floodLevel.toFixed(2)} building ${building ? building.built.toFixed(2) : "no"} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
+      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} football ${football.score.join("-")} ball ${(football.ball.position.x - football.cx).toFixed(1)},${(football.ball.position.z - football.cz).toFixed(1)} reports ${reports.map((one) => one.kind + ":" + one.npc.state + ":" + one.time.toFixed(0)).join(",") || "none"} people ${npcs.filter((one) => !one.away).length} twister ${twister.strength.toFixed(2)} wrecked ${airport.cottages.filter((one) => one.wrecked).length} flood ${floodLevel.toFixed(2)} building ${building ? building.built.toFixed(2) : "no"} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
     }, 0);
   }
   if (chatOpen) { // while he is typing, nothing else happens, and they wait to hear it
@@ -2291,6 +2334,7 @@ Object.assign(TILLS, {
     { key: 'snacks', name: 'Plantain chips', price: 300, amount: 1, blurb: 'Press 6 to eat them. Run faster for 30 seconds' },
     { name: 'Beef patty', price: 400, blurb: 'Hot from the oven. Eaten on the spot: +25 health', use: heal(25, 'A hot beef patty. That is better.') },
     { key: 'spray', name: 'Can of bug spray', price: 500, amount: 3, blurb: 'Three sprays in a can. Press B: no mosquitoes for two minutes' },
+    { key: 'boom', name: 'Boom', price: 2, amount: 1, blurb: 'A bottle for your bag. Press 8 to drink one: TWO make you drunk' },
   ] },
   coffee: { title: 'Blue Mountain Coffee', greeting: 'Best coffee inna di world. Yuh want a cup?', jm: true, items: [
     { name: 'Cup of Blue Mountain coffee', price: 350, blurb: 'Drunk on the spot: run faster for a whole minute', use: () => { energy = 60; player.boost = 1.35; sfx('drink'); toast('Strong, sweet and black. You could run up the mountain.'); } },
@@ -2303,7 +2347,9 @@ Object.assign(TILLS, {
     { name: 'Rice and peas', price: 500, blurb: 'A proper plateful: +30 health', use: heal(30, 'Just like somebody\'s grandmother makes it.') },
   ] },
 });
-// The market stalls in Kingston. Everything is eaten or drunk on the spot.
+// Boom: a strong, sweet island drink at two Jamaican dollars a bottle. It goes in his bag; 8 drinks one. Two and he is drunk.
+const boomDrink = { key: 'boom', name: 'Boom', price: 2, amount: 1, blurb: 'A bottle for your bag. Press 8 to drink one: TWO make you drunk' };
+// The market stalls in Kingston. Everything else is eaten or drunk on the spot.
 const boost = (seconds, words) => () => { energy = seconds; player.boost = 1.35; sfx('drink'); toast(words); };
 Object.assign(TILLS, {
   stall0: { title: "Auntie Pearl's fruit", greeting: 'Sweet an ripe, darlin. Pick one.', jm: true, items: [
@@ -2323,6 +2369,7 @@ Object.assign(TILLS, {
     { name: 'Ginger beer', price: 250, blurb: 'Hot with ginger: run faster for 45 seconds', use: boost(45, 'It burns all the way down. You are wide awake.') },
     { name: 'Sorrel', price: 250, blurb: 'Deep red and spiced: +12 health', use: heal(12, 'Sweet, sharp and spicy.') },
     { name: 'Sky juice', price: 100, blurb: 'Shaved ice and syrup in a bag: +5 health', use: heal(5, 'Your teeth ache with the cold.') },
+    boomDrink,
   ] },
   stall3: { title: "Captain Roy's fried fish", greeting: 'Caught dis mawnin. Fry it right now.', jm: true, items: [
     { name: 'Fried fish and bammy', price: 800, blurb: 'Crisp snapper with cassava bread: +45 health', use: heal(45, 'Crisp skin, sweet flesh, and vinegar that makes your eyes water.') },
@@ -2344,6 +2391,7 @@ Object.assign(TILLS, {
     { key: 'beer', name: 'Rum punch', price: 600, amount: 1, blurb: 'Goes in your bag. Press 5 to drink it (it counts as a beer)' },
     { name: 'Ginger beer', price: 250, blurb: 'Run faster for 45 seconds', use: boost(45, 'Hot with ginger.') },
     { name: 'Peanut punch', price: 350, blurb: 'Thick and sweet: +18 health', use: heal(18, 'A meal in a cup.') },
+    boomDrink,
   ] },
 });
 // Bar La Plaza, on Cuba. It takes ordinary Gator Bucks.
@@ -2751,6 +2799,34 @@ function updateStorm(dt) {
   }
 }
 
+// --- Football -----------------------------------------------------------------------------------------------
+// A tiny pitch on the grass inside the running track. Five islanders are always playing: a keeper in each
+// goal, one Red and two Blues. Walk on and you are a Red: run into the ball to take it with you, and left
+// mouse kicks it the way you are facing. First side to five goals wins, and they start again.
+const football = createFootball(scene, airport.track.x + 16.5, airport.track.z, 0.7); // (clear of the winners' podium in the middle)
+const footballEl = overlay('display:none;left:50%;top:96px;transform:translateX(-50%);font-weight:bold;font-size:16px;color:#f3e9d2;background:rgba(20,60,30,0.85);padding:6px 16px;border-radius:8px;text-align:center');
+let kickQueued = false, kickFrom = null;
+const byBall = () => !driving && !boating && Math.hypot(player.group.position.x - football.ball.position.x, player.group.position.z - football.ball.position.z) < 1.6;
+function updateKickabout(dt) {
+  const here = player.group.position, far = Math.hypot(here.x - football.cx, here.z - football.cz);
+  footballEl.style.display = far < 26 && !race ? 'block' : 'none';
+  const vx = kickFrom ? (here.x - kickFrom.x) / Math.max(dt, 0.001) : 0, vz = kickFrom ? (here.z - kickFrom.z) / Math.max(dt, 0.001) : 0;
+  kickFrom = { x: here.x, z: here.z };
+  if (far > 140 || storm > 0.4) { kickQueued = false; return; } // (nobody plays in a hurricane, and nobody is watching from far away)
+  football.bodies ??= (() => { const found = football.spots.map((spot) => (npcs.cashiers || []).find((one) => one.spot === spot)); return found.every(Boolean) ? found : null; })();
+  if (!football.bodies) return;
+  if (testView.has('shot') && !updateKickabout.tried && player.bones && football.pause <= 0) { updateKickabout.tried = true; kickQueued = true; } // ?shot: he kicks it straight away
+  const playing = !driving && !boating && !downed && jailed <= 0 && !race && !trip;
+  const what = updateFootball(football, dt, football.bodies, { position: here, vx, vz, facing: player.group.rotation.y, shoot: kickQueued, playing });
+  kickQueued = false;
+  if (what?.kick && far < 40) sfx('land');
+  if (what?.goal) {
+    if (far < 60) sfx('levelup');
+    if (far < 40) toast(what.won ? `FULL TIME! The ${what.won === 'red' ? 'Reds' : 'Blues'} win ${Math.max(...what.final)} – ${Math.min(...what.final)}. They shake hands and start again.` : `GOAL for the ${what.goal === 'red' ? 'Reds' : 'Blues'}!`);
+  }
+  footballEl.innerHTML = `⚽ Reds ${football.score[0]} – ${football.score[1]} Blues<div style="font-size:12px;font-weight:normal;opacity:0.9">You are a Red, shooting at the east goal (the yellow keeper). Run into the ball to take it · left mouse kicks</div>`;
+}
+
 // --- The tornado, the flood, and the builders ---------------------------------------------------------------
 // In every hurricane a tornado comes down on Kingston and goes from house to house, tearing four or five of
 // them to pieces, and the low ground of Jamaica floods ankle-deep. When the storm has passed the water drains
@@ -2874,7 +2950,7 @@ function trackPoint(s, lane) {
 }
 const atCoach = () => !driving && !boating && !race && near(oval.coach.x, oval.coach.z, 2.6) && player.group.position.x > 2500;
 function startRace() {
-  const rivals = (npcs.cashiers || []).filter((one) => one.spot?.runner);
+  const rivals = (npcs.cashiers || []).filter((one) => one.spot?.runner && !one.spot.footballer);
   if (rivals.length < 5) return;
   if (ill.leg) return toast('Coach Miller looks at your leg. "Yuh cyaan run wid a broken leg. See di doctor first."');
   gun.equipped = false;
@@ -3596,7 +3672,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space') e.preventDefault(); // stop the page scrolling
   if (!e.repeat) {
     const pick = { Digit1: 'pistol', Digit2: 'shotgun', Digit3: 'rifle' }[e.code];
-    const martPick = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code);
+    const martPick = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].indexOf(e.code);
     if (fxOpen) fxKey(e.code);                                              // changing money on the island
     else if (phoneOpen) phoneKey(e.code);                                        // using the phone
     else if (ticketOpen) ticketKey(e.code);                                      // choosing where to fly
@@ -3610,6 +3686,7 @@ window.addEventListener('keydown', (e) => {
     else if (shopOpen && e.code === 'Digit5') buyKnife();
     else if (!shopOpen && e.code === 'Digit5') drink();
     else if (!shopOpen && e.code === 'Digit6') eat();
+    else if (!shopOpen && e.code === 'Digit8') drinkBoom();
     else if (pick && shopOpen) buy(pick);                                       // buying at Big Al's counter
     else if (pick && owned.has(pick)) { setWeapon(gun, pick); gun.equipped = true; } // switching between guns he owns
     else if (e.code === 'Digit7') { setWeapon(gun, 'camo'); gun.equipped = true; toast('Your camo assault rifle. Ten rounds a burst, and nobody gets up again.'); }
@@ -3688,7 +3765,7 @@ canvas.addEventListener('mousedown', (e) => {
   // Left click shoots, but only once the mouse is captured (the first click captures it).
   if (e.button === 0 && gun.equipped && document.pointerLockElement === canvas) shotQueued = true;
   // With no gun out, left click throws a punch.
-  if (e.button === 0 && !gun.equipped && document.pointerLockElement === canvas) punchQueued = true;
+  if (e.button === 0 && !gun.equipped && document.pointerLockElement === canvas) { if (byBall()) kickQueued = true; else punchQueued = true; } // (by the football, a click is a kick)
 });
 window.addEventListener('mouseup', (e) => {
   dragging = false;
@@ -3762,6 +3839,7 @@ const npcs = createNpcs(scene, MAP_SIZE / 2, testView.has('npc') ? new THREE.Vec
    cuba.barman, ...cuba.people,                                    // the barman on the plaza in Cuba
    ...airport.builders,                            // the two builders in Kingston
    airport.police.officer, ...airport.police.prisoners, // Kingston's desk sergeant and the four prisoners in its cells
+   ...football.spots,                              // the five footballers on the pitch inside the track
    airport.track.coach, ...airport.track.runners,  // the coach and the five other sprinters at the track
    BIGGS, BENNY, CUSTOMS,                          // the cigarette run: the man with the crates, the buyer, and the customs officer
    ...airport.barPeople, ...airport.shopPeople,    // (and the shopkeepers, the jerk chef and the pastor)
@@ -4209,6 +4287,7 @@ function step(dt) {
   updateIllness(dt);
   updateSmuggle();
   updateStorm(dt);
+  updateKickabout(dt);
   updateTwister(dt);
   updateEmergency(dt);
   updateTrack(dt);

@@ -592,7 +592,7 @@ export function createAirport(scene) {
     trunks.castShadow = crowns.castShadow = true;
     scene.add(trunks, crowns);
 
-    // Banana plants: a thick green stem and seven great arching leaves.
+    // Banana plants.
     const ribbon = (width, steps, path) => { // a strip following a path: [out, up] at each step
       const points = [], looks = [], faces = [];
       for (let k = 0; k <= steps; k++) { const [out, up] = path(k / steps), half = width * 0.5 * Math.sin(Math.PI * (0.12 + 0.88 * k / steps) * 0.98 + 0.05); points.push(-half, up, out, half, up, out); looks.push(0, k / steps, 1, k / steps); if (k) { const a = (k - 1) * 2; faces.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); } }
@@ -600,17 +600,84 @@ export function createAirport(scene) {
       strip.setAttribute('position', new THREE.Float32BufferAttribute(points, 3)); strip.setAttribute('uv', new THREE.Float32BufferAttribute(looks, 2)); strip.setIndex(faces); strip.computeVertexNormals();
       return strip;
     };
-    const leafSet = mergeGeometries(Array.from({ length: 7 }, (_, n) => {
-      const droop = 0.5 + (n % 3) * 0.25, leaf = ribbon(0.62, 6, (t) => [t * 1.9, 1.5 + Math.sin(t * Math.PI * 0.85) * (1.1 - droop * 0.4) - t * t * droop * 1.6]);
-      leaf.rotateY(n * (Math.PI * 2 / 7) + (n % 2) * 0.2);
+    // The leaves: nine great paddles coming out of the top of the stem. The young ones stand nearly upright,
+    // the older ones arch over and hang, and each is folded a little along its rib.
+    const leafSet = mergeGeometries(Array.from({ length: 9 }, (_, n) => {
+      const age = n / 8, long = 2.0 + age * 0.7, droop = 0.15 + age * 1.25;
+      const leaf = ribbon(0.78 - (n % 3) * 0.06, 7, (t) => [0.08 + t * long * (0.45 + 0.55 * age), 2.55 + Math.sin(t * Math.PI * 0.8) * (1.5 - age * 0.9) + t * (1 - age) * 1.2 - t * t * droop * 1.5]);
+      { const p = leaf.attributes.position; for (let k = 0; k < p.count; k++) p.setY(k, p.getY(k) + Math.abs(p.getX(k)) * 0.22); leaf.computeVertexNormals(); } // the two halves lift either side of the rib
+      leaf.rotateY(n * 2.4 + (n % 2) * 0.3);                                    // (round and round, like a real one, not in a neat ring)
       return leaf;
     }));
-    const bananas = scatter(190, 5000, (h) => h < 20);
+    // The stem: thick, and made of old leaf stalks wrapped round one another, green going brown and papery lower down.
+    const stemSkin = new THREE.MeshStandardMaterial({ roughness: 0.85, map: canvasTexture(64, (ctx, s) => {
+      const fade = ctx.createLinearGradient(0, 0, 0, s);
+      fade.addColorStop(0, '#8fae52'); fade.addColorStop(0.55, '#8a9a4c'); fade.addColorStop(1, '#7a6a42');
+      ctx.fillStyle = fade; ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 26; i++) { ctx.strokeStyle = `rgba(${i % 3 ? 70 : 150},${i % 3 ? 60 : 140},${i % 3 ? 30 : 80},0.35)`; ctx.lineWidth = 1 + Math.random() * 2; const x = Math.random() * s; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + (Math.random() - 0.5) * 8, s); ctx.stroke(); }
+      ctx.fillStyle = 'rgba(60,40,20,0.35)'; for (let i = 0; i < 9; i++) ctx.fillRect(Math.random() * s, s * 0.5 + Math.random() * s * 0.5, 5, 9);
+    }, 1, 1) });
+    const stemShape = new THREE.CylinderGeometry(0.11, 0.21, 2.6, 9).translate(0, 1.3, 0);
+    // The fruit: a stalk that bends out of the crown and hangs straight down, four tiers ("hands") of bananas
+    // round it, each banana curving upward, yellow at the top of the bunch and still green lower down;
+    // and at the very end of the stalk the dark red flower bud.
+    const tinted = (shape, hex) => { const colour = new THREE.Color(hex), n = shape.attributes.position.count, shades = new Float32Array(n * 3); for (let k = 0; k < n; k++) shades.set([colour.r, colour.g, colour.b], k * 3); shape.setAttribute('color', new THREE.BufferAttribute(shades, 3)); return shape.index ? shape.toNonIndexed() : shape; };
+    const hangPath = new THREE.CatmullRomCurve3([new THREE.Vector3(0.05, 2.5, 0), new THREE.Vector3(0.42, 2.62, 0), new THREE.Vector3(0.74, 2.3, 0), new THREE.Vector3(0.8, 1.75, 0), new THREE.Vector3(0.8, 0.98, 0)]);
+    // One bunch: the colours of its four hands from the top down, how fat and long its bananas are,
+    // the colour of the bud, and the colour of the little flowers that open in a ring just above the bud.
+    const bunchOf = (hands, fat, long, bud, petal) => {
+      const parts = [tinted(new THREE.TubeGeometry(hangPath, 12, 0.03, 5), 0x6f8a3a)];
+      for (let hand = 0; hand < 4; hand++) for (let finger = 0; finger < 8; finger++) {
+        const banana = new THREE.CylinderGeometry(0.014 * fat, 0.027 * fat, 0.2 * long, 5, 3).translate(0, 0.1 * long, 0), p = banana.attributes.position;
+        for (let k = 0; k < p.count; k++) { const y = p.getY(k), plump = 1 + Math.sin(Math.min(1, y / (0.2 * long)) * Math.PI) * 0.35; p.setXYZ(k, p.getX(k) * plump - y * y * 2.2 / long, y, p.getZ(k) * plump); } // plump in the middle, and curved
+        banana.rotateZ(-1.15);                                                  // sticking out from the stalk, its tip curling up
+        banana.translate(0.035, 0, 0);
+        banana.rotateY(finger * Math.PI / 4 + hand * 0.4);
+        banana.translate(0.8, 2.02 - hand * 0.17 * Math.max(1, fat * 0.8), 0);
+        banana.computeVertexNormals();
+        parts.push(tinted(banana, hands[hand]));
+      }
+      for (let flower = 0; flower < 7; flower++) {                             // the flowers: a ring of small trumpets, opening outward
+        const trumpet = new THREE.CylinderGeometry(0.028, 0.008, 0.11, 5).translate(0, 0.055, 0);
+        trumpet.rotateZ(-1.9);
+        trumpet.rotateY(flower * Math.PI * 2 / 7);
+        trumpet.translate(0.8, 1.2, 0);
+        parts.push(tinted(trumpet, petal));
+      }
+      parts.push(tinted(new THREE.SphereGeometry(0.085, 8, 6).scale(1, 1.7, 1).translate(0.8, 0.94, 0), bud));
+      for (let bract = 0; bract < 3; bract++) {                                // and the bud's outer leaves, curling back off it
+        const curl = new THREE.SphereGeometry(0.07, 6, 4, 0, Math.PI).scale(1, 1.5, 0.3).translate(0, 0, 0.06);
+        curl.rotateX(0.7);
+        curl.rotateY(bract * 2.1);
+        curl.translate(0.8, 1.08, 0);
+        parts.push(tinted(curl, bud));
+      }
+      return mergeGeometries(parts.map((part) => { part.deleteAttribute('uv'); return part; }));
+    };
+    // Three kinds grow on the island. Pink bananas: a small plant, deep in the jungle, with a bright pink bud.
+    // Giants: twice the height, with huge yellow bananas. And the ordinary kind, yellow above and green below.
+    const KINDS = [
+      { share: 0.34, size: [0.62, 0.85], bunch: bunchOf([0xff5fa2, 0xff5fa2, 0xff78b0, 0xf2508f], 2.3, 1.0, 0xe0308a, 0xfff0c0) },
+      { share: 0.26, size: [1.7, 2.15], bunch: bunchOf([0xffd91a, 0xffd91a, 0xf9d21e, 0xf2c81a], 1.7, 1.6, 0x6a1f33, 0xfff2c8) },
+      { share: 0.4, size: [0.85, 1.35], bunch: bunchOf([0xf2d43a, 0xe6d040, 0xb9c84a, 0x8fb04a], 1, 1, 0x6a1f33, 0xfff2c8) },
+    ];
+    const bananas = scatter(120, 5000, (h) => h < 20);
+    const kindOf = bananas.map(([, , h], i) => { const roll = (i * 0.618034) % 1; return roll < KINDS[0].share ? 0 : roll < KINDS[0].share + KINDS[1].share ? 1 : 2; }); // (pink ones only up in the jungle)
     const bananaLeaves = new THREE.InstancedMesh(leafSet, cutOut(bananaLeaf), bananas.length);
-    const bananaStems = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.07, 0.13, 1.7, 7).translate(0, 0.85, 0), new THREE.MeshStandardMaterial({ color: 0x7a9a4a, roughness: 0.8 }), bananas.length);
-    bananas.forEach(([x, z, h], i) => { const big = rnd(0.8, 1.5), spin = rnd(0, 6); stand(bananaLeaves, i, x, KEY + h - 0.15, z, big, big, big, spin); stand(bananaStems, i, x, KEY + h - 0.15, z, big, big, big, spin); });
-    bananaLeaves.castShadow = true;
-    scene.add(bananaLeaves, bananaStems);
+    const bananaStems = new THREE.InstancedMesh(stemShape, stemSkin, bananas.length);
+    const fruitPaint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 });
+    const bananaFruits = KINDS.map((kind, k) => new THREE.InstancedMesh(kind.bunch, fruitPaint, Math.max(1, kindOf.filter((one) => one === k).length)));
+    const placed = [0, 0, 0];
+    bananas.forEach(([x, z, h], i) => {
+      const kind = kindOf[i], big = rnd(...KINDS[kind].size), spin = rnd(0, 6);
+      for (const mesh of [bananaLeaves, bananaStems]) stand(mesh, i, x, KEY + h - 0.15, z, big, big, big, spin);
+      stand(bananaFruits[kind], placed[kind]++, x, KEY + h - 0.15, z, big, big, big, spin);
+      addObstacle(kx + x - 0.2 * big, kx + x + 0.2 * big, kz + z - 0.2 * big, kz + z + 0.2 * big, KEY + h + 2.4 * big, KEY + h - 1); // (the stem is solid)
+    });
+    bananaFruits.forEach((mesh, k) => { mesh.count = placed[k]; mesh.frustumCulled = false; });
+    bananaLeaves.castShadow = bananaStems.castShadow = true;
+    scene.add(bananaLeaves, bananaStems, ...bananaFruits);
+    scene.userData.bananas = [0, 1, 2].map((k) => { const i = kindOf.indexOf(k); return i < 0 ? null : { x: kx + bananas[i][0], z: kz + bananas[i][1] }; }); // (one of each kind, for looking at in a test)
 
     // Bamboo: clumps of tall jointed canes, leaning outward, with a feathery top.
     const clump = mergeGeometries(Array.from({ length: 9 }, (_, n) => {
@@ -821,7 +888,13 @@ export function createAirport(scene) {
     tills.push({ key, x, z: counterZ + 1.2 });
   };
   // --- Kingston: the town. Two streets of houses, a market square, a church and a jerk shack ---
-  const road = plain(0xc9b48a, 1);                                                                     // packed sandy earth
+  // The roads are Jamaica's red earth: rusty, packed hard, paler where the wheels run and darker at the edges.
+  const road = new THREE.MeshStandardMaterial({ roughness: 1, map: canvasTexture(128, (ctx, s) => {
+    ctx.fillStyle = '#cc5a26'; ctx.fillRect(0, 0, s, s);
+    for (let i = 0; i < 2600; i++) { const light = Math.random(); ctx.fillStyle = `rgba(${light > 0.5 ? 240 : 150},${light > 0.5 ? 130 : 50},${light > 0.5 ? 60 : 18},0.16)`; ctx.fillRect(Math.random() * s, Math.random() * s, 1 + Math.random() * 3, 1 + Math.random() * 2); }
+    for (const y of [0.3, 0.7]) { ctx.fillStyle = 'rgba(240,150,80,0.32)'; ctx.fillRect(0, s * y - 7, s, 14); }   // the two wheel tracks
+    ctx.fillStyle = 'rgba(120,40,14,0.25)'; ctx.fillRect(0, 0, s, 5); ctx.fillRect(0, s - 5, s, 5);
+  }, 6, 1) });
   block(scene, road, 226, 0.03, 8, kx + 123, KEY + 0.02, kz + 45).castShadow = false;                  // Main Street
   // The road on from Kingston: west out of town, north through the trees, then west again past the houses by the airstrip.
   block(scene, road, 64, 0.03, 8, kx - 28, KEY + 0.02, kz + 45).castShadow = false;
