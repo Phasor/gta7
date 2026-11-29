@@ -5,7 +5,7 @@
 // by themselves.
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { addObstacle, addFloor, addInterior, addTerrain, pushOut, floorAt, waterDepthAt, sea, EAST_EDGE, bendInWind } from './world.js';
+import { addObstacle, addFloor, addInterior, addTerrain, pushOut, floorAt, waterDepthAt, sea, EAST_EDGE, bendInWind, obstacles } from './world.js';
 import { clearings, daylight } from './grass.js';
 import { block, canvasTexture, speckle, makeMaterials, addPalm } from './house.js';
 import { label } from './store.js';
@@ -742,7 +742,7 @@ export function createAirport(scene) {
   };
   // A house you can walk into: painted board walls on a block base, a zinc roof, shuttered windows,
   // a door standing open, and a verandah. Inside: a bed, a table and chair, a lamp and a picture.
-  const cottage = (x, z, w, d, i, face, colour) => {
+  const buildCottage = (x, z, w, d, i, face, colour) => {
     const H = 2.8, wallPaint = plain(colour ?? PAINT[i % 8], 0.85), wood = plain(0x6b4a30, 0.7), accent = PAINT[(i + 3) % 8];
     const front = shell(x, z, w, d, H, wallPaint, face);
     gable(x, z, d + 1.3, w + 1.0, KEY + H, 1.5, zinc[i % 2]);
@@ -776,6 +776,13 @@ export function createAirport(scene) {
     block(scene, lampGlow, 0.14, 0.14, 0.14, x, KEY + H - 0.3, z);                                           // a bare bulb
     block(scene, plain(PAINT[(i + 6) % 8], 0.8), 0.7, 0.5, 0.04, x, KEY + 1.8, z - face * (d / 2 - 0.22)); // a picture on the back wall
     addFloor(x - w / 2, x + w / 2, Math.min(z - d / 2, deckZ - 0.95), Math.max(z + d / 2, deckZ + 0.95), KEY + 0.42); // a step up onto the verandah and in
+  };
+  // (Every cottage is noted down, with all the pieces it is made of and its solid walls, so that a tornado can pull it apart.)
+  const cottages = [];
+  const cottage = (x, z, w, d, ...rest) => {
+    const firstPiece = scene.children.length, firstWall = obstacles.length;
+    buildCottage(x, z, w, d, ...rest);
+    cottages.push({ x, z, w, d, meshes: scene.children.slice(firstPiece), walls: obstacles.slice(firstWall) });
   };
   // A shop you can walk into: a painted front with a big sign and an awning, shelves of goods down
   // both sides, and a counter at the back with somebody behind it. The door faces south, onto the street.
@@ -1025,6 +1032,7 @@ export function createAirport(scene) {
   // roof, a porch looking out to sea, a hammock, and inside a bed to sleep in.
   const myX = kx - 252, myZ = kz + 78;
   cottage(myX, myZ, 8, 7, 4, 1, 0x9a7448);
+  cottages.pop(); // (his own hut is never wrecked)
   const homeThatch = new THREE.Mesh(new THREE.ConeGeometry(7.4, 3, 4), plain(0xc9a85a, 1));
   homeThatch.rotation.y = Math.PI / 4;
   homeThatch.position.set(myX, KEY + 4.5, myZ + 0.6);
@@ -1065,7 +1073,30 @@ export function createAirport(scene) {
     { x: kx + bar[0] - 0.5, z: kz + bar[1] + 1.3, facing: Math.PI, name: 'Desmond', skin: 'tan', drinker: true },
     { x: kx + bar[0] + 2.4, z: kz + bar[1] + 1.25, facing: Math.PI + 0.5, name: 'Delroy', skin: 'dark', drinker: true },
   ];
-  return { planes, stations, barPeople, home, doctor, track, police, beachFlag, swimmers, islandRoad, junglePalms, tills, shopPeople, islandAtms, altar, barSpot: { x: kx + bar[0] + 0.9, z: kz + bar[1] + 1.6 }, liner: { group: liner, phase: 'away', timer: 8, speed: 0 },
+  // Flood water: a sheet the shape of the island, lying hidden just under the ground until a hurricane brings it up.
+  const floodOutline = new THREE.Shape();
+  floodOutline.setFromPoints(SHORE.map(([x, z]) => new THREE.Vector2(x * 0.985, z * 0.985)));
+  const floodShape = new THREE.ShapeGeometry(floodOutline);
+  floodShape.rotateX(Math.PI / 2);
+  const flood = new THREE.Mesh(floodShape, new THREE.MeshStandardMaterial({ color: 0x6f7f6a, roughness: 0.12, metalness: 0.1, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false }));
+  flood.position.set(kx, KEY - 0.3, kz);
+  flood.visible = false;
+  flood.renderOrder = 1;
+  scene.add(flood);
+  // The builders' yard at the top of Market Street: timber, blocks and sheets of zinc, and two builders waiting for work.
+  const yardX = kx + 150, yardZ = kz + 30;
+  block(scene, plain(0x9a7a52, 0.9), 3.2, 0.5, 1.0, yardX, KEY + 0.25, yardZ);                       // a stack of boards
+  block(scene, plain(0x8f8a80, 1), 1.4, 0.8, 1.4, yardX + 3, KEY + 0.4, yardZ + 0.2);                // concrete blocks
+  block(scene, plain(0x9aa0a6, 0.5, { metalness: 0.5 }), 2.2, 0.16, 1.2, yardX - 3.2, KEY + 0.08, yardZ + 0.3); // roofing zinc
+  block(scene, sign('BUILDERS', 'KINGSTON WORKS DEPT', '#f2a81e', '#16181c', 512, 128), 2.6, 0.7, 0.08, yardX, KEY + 1.9, yardZ - 1.2);
+  for (const end of [-1, 1]) block(scene, plain(0x6b4a30, 0.7), 0.12, 2.3, 0.12, yardX + end * 1.2, KEY + 1.15, yardZ - 1.2);
+  addObstacle(yardX - 1.6, yardX + 1.6, yardZ - 0.5, yardZ + 0.5, KEY + 0.6);
+  addObstacle(yardX + 2.3, yardX + 3.7, yardZ - 0.5, yardZ + 0.9, KEY + 0.9);
+  const builders = [
+    { x: yardX - 1.2, z: yardZ + 1.6, facing: 0, name: 'Foreman Clive', skin: 'dark', special: true, dye: 'prison', say: 'Kingston Works. Storm mash it up, we build it back.' },
+    { x: yardX + 1.4, z: yardZ + 1.7, facing: 0.3, name: 'Shorty the builder', skin: 'tan', special: true, dye: 'prison', say: 'Mi have di hammer. Him have di plan.' },
+  ];
+  return { cottages, flood, builders, yard: { x: yardX, z: yardZ }, planes, stations, barPeople, home, doctor, track, police, beachFlag, swimmers, islandRoad, junglePalms, tills, shopPeople, islandAtms, altar, barSpot: { x: kx + bar[0] + 0.9, z: kz + bar[1] + 1.6 }, liner: { group: liner, phase: 'away', timer: 8, speed: 0 },
     shuttle: { group: shuttle, plane: true, own: true, autopilot: true, camFar: 13, name: 'airliner', speed: 0, heading: 0, throttle: 1, takeoff: 0, engine: null, spinners: [], steerers: [] },
     clerk: { x: tx - 10.65, z: tz - 2.3, facing: 0, name: 'Gloria at check-in', special: true, say: 'Press E for a ticket. Or the red propeller plane and the blue jet are out on the apron, if you want to fly yourself.' } };
 }

@@ -33,6 +33,11 @@ if (new URLSearchParams(location.search).has('soundtest')) {
   setInterval(() => { meter.getFloatTimeDomainData(samples); for (const s of samples) peak = Math.max(peak, Math.abs(s)); }, 30);
   setInterval(() => { console.log(`SOUNDTEST state=${ctx.state} peak=${peak.toFixed(3)}`); peak = 0; }, 2000);
 }
+{ // ?play=parrot,dove plays those sounds over and over, for checking them
+  const names = (new URLSearchParams(location.search).get('play') || '').split(',').filter(Boolean);
+  let turn = 0;
+  if (names.length) setInterval(() => { wake(); if (ctx?.state === 'running') { const name = names[turn++ % names.length]; console.log('PLAY ' + name + (SOUNDS[name] ? '' : ' (no such sound)')); sfx(name); } }, 2000);
+}
 window.addEventListener('pointerdown', wake);
 window.addEventListener('keydown', wake);
 
@@ -127,7 +132,7 @@ const SOUNDS = {
     for (let i = 0; i < notes; i++) tone(pitch * (1 + Math.random() * 0.2), 0.09, { to: pitch * (0.8 + Math.random() * 0.5), volume: 0.025, delay: i * 0.13 });
   },
   // The jungle. By day: parrots, a songbird, doves and cicadas. By night: tree frogs and an owl.
-  parrot: () => { const calls = 2 + Math.floor(Math.random() * 3); for (let i = 0; i < calls; i++) tone(1500 + Math.random() * 300, 0.16, { type: 'sawtooth', to: 950, volume: 0.016, delay: i * 0.24 }); },
+  parrot: () => { const calls = 2 + Math.floor(Math.random() * 3); for (let i = 0; i < calls; i++) tone(1500 + Math.random() * 300, 0.16, { type: 'sawtooth', to: 950, volume: 0.03, delay: i * 0.24 }); },
   songbird: () => {
     const scale = [1568, 1760, 1976, 2349, 2637, 3136], notes = 4 + Math.floor(Math.random() * 4);
     let at = 0;

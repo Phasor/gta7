@@ -47,6 +47,11 @@ export function createSky(sunDirection) {
       sunDir: { value: sunDirection.clone().normalize() },
       time: { value: 0 },
       night: { value: 0 }, // 0 in the day, 1 at night: dims the clouds and brings out the stars
+      sunTrue: { value: sunDirection.clone().normalize() }, // where the sun really is (even below the horizon), for the sunset
+      dusk: { value: 0 },     // 1 at sunrise and sunset
+      moon: { value: 0 },     // 1 when the light in the sky is the moon
+      cover: { value: 0.3 },  // how much cloud there is today
+      overcast: { value: 0 }, // 1 in a hurricane
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -55,8 +60,8 @@ export function createSky(sunDirection) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      uniform vec3 top, mid, horizon, glow, sunDir;
-      uniform float time, night;
+      uniform vec3 top, mid, horizon, glow, sunDir, sunTrue;
+      uniform float time, night, dusk, moon, cover, overcast;
       varying vec3 vDir;
 
       float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -74,24 +79,58 @@ export function createSky(sunDirection) {
 
       void main() {
         vec3 d = normalize(vDir);
-        float h = max(d.y, 0.0);
+        float h = max(d.y, 0.0), day = 1.0 - night;
 
-        // Cream haze at the horizon rising into deep blue overhead.
-        vec3 col = mix(horizon, mid, smoothstep(0.0, 0.16, h));
-        col = mix(col, top, smoothstep(0.08, 0.85, h));
+        // Haze at the horizon rising into deep blue overhead.
+        vec3 col = mix(horizon, mid, smoothstep(0.0, 0.18, h));
+        col = mix(col, top, smoothstep(0.08, 0.9, h));
 
-        // Soft sun disc with a wide warm glow.
+        // Sunrise and sunset: the sky burns orange low down on the sun's side, and blushes pink opposite it.
+        vec3 flatWay = normalize(vec3(d.x, 0.0, d.z) + vec3(1e-5)), sunWay = normalize(vec3(sunTrue.x, 0.0, sunTrue.z) + vec3(1e-5));
+        float toward = dot(flatWay, sunWay) * 0.5 + 0.5;
+        col = mix(col, vec3(1.0, 0.46, 0.16), dusk * (1.0 - smoothstep(0.0, 0.45, h)) * toward * toward * 0.85);
+        col = mix(col, vec3(1.0, 0.72, 0.3), dusk * (1.0 - smoothstep(0.0, 0.1, h)) * pow(toward, 6.0) * 0.6);
+        col = mix(col, vec3(0.84, 0.5, 0.6), dusk * (1.0 - smoothstep(0.04, 0.32, h)) * pow(1.0 - toward, 2.0) * 0.4);
+
+        // The sun: a sharp bright disc in a wide glow, redder and bigger-looking when it is low.
         float s = max(dot(d, sunDir), 0.0);
-        col += glow * (pow(s, 600.0) * 3.0 + pow(s, 12.0) * 0.25);
+        vec3 sunTint = mix(glow, vec3(1.0, 0.55, 0.22), dusk * 0.8);
+        vec3 sunLook = sunTint * (smoothstep(0.99962, 0.99985, s) * 5.0 + pow(s, 900.0) * 1.2 + pow(s, 48.0) * (0.3 + 0.5 * dusk) + pow(s, 7.0) * 0.14);
+        // The moon: a pale disc with grey seas on it, and a faint halo.
+        vec3 side = normalize(cross(sunDir, vec3(0.0, 1.0, 0.001))), upWay = cross(side, sunDir);
+        vec2 face = vec2(dot(d, side), dot(d, upWay)) / 0.036;
+        float disc = smoothstep(1.0, 0.9, length(face)) * step(0.0, dot(d, sunDir));
+        vec3 moonLook = mix(vec3(0.6, 0.62, 0.7), vec3(1.0, 0.99, 0.93), smoothstep(0.38, 0.62, fbm(face * 1.6 + 3.0))) * (1.0 - 0.25 * dot(face, face)) * disc * 1.15
+                      + vec3(0.6, 0.68, 0.9) * (pow(s, 300.0) * 0.25 + pow(s, 24.0) * 0.07);
+        col = mix(col, vec3(0.0), disc * moon);                     // (the moon hides the sky behind it)
+        col += mix(sunLook, moonLook, moon);
 
-        // Puffy clouds, fading out toward the horizon.
-        vec2 uv = d.xz / (d.y + 0.25) * 1.4 + time * 0.004;
-        float c = smoothstep(0.52, 0.78, fbm(uv));
-        vec3 cloud = mix(vec3(1.0, 0.97, 0.9), vec3(0.82, 0.8, 0.82), fbm(uv * 2.0 + 7.0) * 0.6);
-        col = mix(col, cloud * (1.0 - 0.9 * night), c * smoothstep(0.02, 0.3, d.y) * 0.9);
-        // Stars, where there is no cloud.
-        float star = step(0.9982, hash(floor(d.xz / (d.y + 0.35) * 240.0))) * smoothstep(0.03, 0.35, d.y);
-        col += vec3(0.9, 0.93, 1.0) * star * night * (1.0 - c);
+        // Stars, twinkling, some brighter than others, and the faint band of the Milky Way.
+        vec2 grid = d.xz / (d.y + 0.35) * 250.0;
+        float seed = hash(floor(grid));
+        float star = step(0.992, seed) * smoothstep(0.5, 0.05, length(fract(grid) - 0.5)) * (0.25 + fract(seed * 91.7)) * (0.7 + 0.3 * sin(time * 3.0 + seed * 600.0));
+        float band = exp(-pow(dot(d, normalize(vec3(0.5, 0.3, -0.8))) * 4.0, 2.0)) * fbm(d.xz * 5.0 + d.y * 3.0);
+        vec3 nightSky = (vec3(0.9, 0.93, 1.0) * star * 1.4 + vec3(0.09, 0.1, 0.15) * band) * night * night * smoothstep(0.02, 0.3, d.y);
+
+        // Clouds, drifting. The side toward the sun is bright and the far side is in shade; at sunset they
+        // turn gold and pink; at night they are dark shapes with a pale moonlit edge; in a storm they close over, grey.
+        vec2 uv = d.xz / (d.y + 0.22) * 1.3 + vec2(time * 0.012, time * 0.004);
+        float density = fbm(uv) + overcast * 0.35;
+        float edge = mix(0.74, 0.4, clamp(cover + overcast, 0.0, 1.0));
+        float c = smoothstep(edge, edge + 0.22, density);
+        float lit = clamp((density - fbm(uv + normalize(sunDir.xz + vec2(1e-4)) * 0.09) - overcast * 0.35) * 3.5 + 0.55, 0.0, 1.0);
+        vec3 bright = mix(vec3(1.0, 0.98, 0.94), vec3(1.0, 0.64, 0.38), dusk);
+        vec3 shade = mix(vec3(0.6, 0.67, 0.78), vec3(0.4, 0.33, 0.46), dusk);
+        vec3 cloud = mix(shade, bright, lit);
+        cloud += sunTint * pow(s, 10.0) * 0.45 * (1.0 - moon);                    // a silver lining near the sun
+        cloud = mix(cloud, vec3(0.33, 0.35, 0.39), overcast * 0.85);
+        cloud = cloud * mix(0.06, 1.0, day) + vec3(0.2, 0.23, 0.32) * lit * night * 0.55;
+        float fade = smoothstep(0.01, 0.28, d.y);
+        col += nightSky * (1.0 - c);
+        col = mix(col, cloud, c * fade * 0.96);
+        // High, thin streaks of cirrus above them.
+        float wisp = smoothstep(0.55, 0.9, fbm(vec2(uv.x * 0.35 + 11.0, uv.y * 1.6) + time * 0.003)) * 0.32 * fade * (1.0 - c) * (1.0 - overcast);
+        col = mix(col, mix(vec3(1.0), bright, 0.6) * mix(0.1, 1.0, day), wisp);
 
         gl_FragColor = vec4(col, 1.0);
       }`,

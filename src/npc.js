@@ -834,6 +834,16 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       npc.talkTime -= dt;
       heading = Math.atan2(toPlayerX, toPlayerZ);
       if (playerDistance > 9) npc.talkTime = 0;
+    } else if (npc.state === 'flee') {
+      // Running for it: straight away from him, as fast as they can go.
+      const fx = position.x - playerPosition.x, fz = position.z - playerPosition.z, far = Math.hypot(fx, fz) || 1, wasX = position.x, wasZ = position.z;
+      position.x += fx / far * RUN_SPEED * dt;
+      position.z += fz / far * RUN_SPEED * dt;
+      if (npc.lane?.area && !onJamaica(position.x, position.z, 0.95)) { position.x = wasX; position.z = wasZ; } // (not into the sea)
+      pushOut(position, 0.35);
+      heading = Math.atan2(fx, fz);
+      pace = 2;
+      if (npc.timer <= 0) { npc.state = 'idle'; npc.timer = 1; }
     } else if (npc.state === 'idle') {
       if (npc.timer <= 0 && !npc.still) { if (npc.stream) stroll(npc); else wander(npc, 6, 18); }
     } else if (npc.state === 'walk') {
@@ -1397,6 +1407,20 @@ export function dismissNpc(npc) {
   if (npc.state === 'dead') return;
   npc.state = 'idle';
   npc.timer = 0;
+}
+// The police take somebody away: off the street altogether.
+export function arrestNpc(npc) {
+  if (npc.state === 'dead' || npc.away) return;
+  if (npc.chat) endChat(npc.chat);
+  if (npc.stream) leaveCrowd(npc); else place(npc, npc.home ?? npc.group.position);
+}
+// Somebody takes to their heels, away from the player, for so many seconds.
+export function scareNpc(npc, seconds) {
+  if (npc.state === 'dead' || npc.officer || npc.gang) return;
+  if (npc.chat) endChat(npc.chat);
+  npc.talkTime = 0;
+  npc.state = 'flee';
+  npc.timer = seconds;
 }
 export function provokeNpc(npc) {
   if (npc.state === 'dead' || npc.state === 'strike' || npc.officer) return; // (officers just arrest you)

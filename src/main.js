@@ -24,7 +24,7 @@ import { createGym, updateGym, stationNear, TRAINING } from './gym.js';
 import { createLake, updateLake, boatNear, landingSpot, SEAT } from './lake.js';
 import { createAlligators, updateAlligators } from './alligator.js';
 import { createTruck, updateTruck, setEngine } from './truck.js';
-import { createCars } from './cars.js';
+import { createCars, buildCar } from './cars.js';
 import { createSeaLife, updateSeaLife } from './sealife.js';
 import { createBank, setVaultDoor, VAULT_PEOPLE, portrait } from './bank.js';
 import { createDogs, updateDogs, findDogHit, dogNear, hurtDog, patDog } from './dogs.js';
@@ -32,10 +32,11 @@ import { createTraffic, updateTraffic, createIslandTraffic, updateIslandTraffic 
 import { createMap, updateMap, toggleMap } from './map.js';
 import { createAirport, updateAirport, updatePlane, resetPlane } from './airport.js';
 import { createCuba } from './cuba.js';
+import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
 import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind, sea as seaNow, swellAt } from './world.js';
 import { createGun, updateGun, fireGun, createDisplayGun, setWeapon, emitSmoke, emitBloodMist } from './gun.js';
-import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug } from './npc.js';
+import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug, arrestNpc, scareNpc } from './npc.js';
 
 const MAP_SIZE = 2800;    // playable area, metres along each side (big enough to reach the city)
 const GROUND_SIZE = 3200; // the grass carries on past the edge so the horizon looks endless
@@ -591,7 +592,9 @@ const SKY = {
   horizon: [new THREE.Color(0x141c33), new THREE.Color(PALETTE.skyHorizon)],
   glow: [new THREE.Color(0xcfd8ff), new THREE.Color(PALETTE.sunGlow)],
   light: [new THREE.Color(0x8fa8d8), new THREE.Color(PALETTE.sunLight)],
-  dusk: new THREE.Color(0xf29a58), duskLight: new THREE.Color(0xffa060),
+  dusk: new THREE.Color(0xf29a58), duskLight: new THREE.Color(0xff8a45), noon: new THREE.Color(0xfff2dc),
+  shade: [new THREE.Color(0x7388c0), new THREE.Color(PALETTE.shade)], shadeDusk: new THREE.Color(0xd8a4a8),   // the light from the sky: deep blue at night, rosy at sunset
+  bounce: [new THREE.Color(0x4a4a52), new THREE.Color(PALETTE.bounce)],                                        // ...and the light off the ground
 };
 function updateDaylight(dt) {
   if (testView.has('hour')) hourNow = Number(testView.get('hour')); // ?hour=22 fixes the time
@@ -612,10 +615,21 @@ function updateDaylight(dt) {
   u.glow.value.lerpColors(SKY.glow[0], SKY.glow[1], bright);
   u.sunDir.value.copy(sunOffset).normalize();
   u.night.value = 1 - bright;
+  // Twilight: the sky glows for a while before sunrise and after sunset. And every day has its own amount of cloud.
+  u.dusk.value = THREE.MathUtils.smoothstep(height, -0.28, 0.02) * (1 - THREE.MathUtils.smoothstep(height, 0.15, 0.6));
+  u.sunTrue.value.set(-Math.cos(angle) * 45, height * 48, 26).normalize();
+  u.moon.value = height > -0.12 ? 0 : 1;
+  const todays = weatherOf(day), wantCover = (todays === 'sunny' ? 0.12 : 0.5) + 0.4 * (Math.abs(Math.sin(day * 91.3 + 4.1) * 7919) % 1);
+  u.cover.value += (wantCover - u.cover.value) * Math.min(1, dt * 0.05 + (u.cover.value === 0.3 ? 1 : 0));
+  u.overcast.value = storm;
+  seaParts.water.material.uniforms.sunDir.value.copy(u.sunDir.value); // (the sparkle on the sea follows the sun, or the moon)
   scene.fog.color.copy(u.horizon.value);
-  sun.color.lerpColors(SKY.light[0], SKY.light[1], bright).lerp(SKY.duskLight, dusk * 0.7);
-  sun.intensity = 0.3 + 2.7 * bright;
+  // The sun's light: nearly white at noon, golden in the afternoon, deep orange as it sets; the moon's is blue.
+  sun.color.lerpColors(SKY.light[0], SKY.light[1], bright).lerp(SKY.noon, THREE.MathUtils.smoothstep(height, 0.6, 1) * 0.6).lerp(SKY.duskLight, dusk * 0.85);
+  sun.intensity = (0.3 + 2.7 * bright) * (1 - 0.45 * storm) * (1 - 0.2 * dusk);
   skyLight.intensity = 0.28 + 1.42 * bright;
+  skyLight.color.lerpColors(SKY.shade[0], SKY.shade[1], bright).lerp(SKY.shadeDusk, dusk * 0.6);
+  skyLight.groundColor.lerpColors(SKY.bounce[0], SKY.bounce[1], bright);
   daylight.value = 0.14 + 0.86 * bright;
 
   const minutes = Math.floor((hourNow % 1) * 60);
@@ -1601,6 +1615,8 @@ chatBox.addEventListener('keydown', (e) => {
 });
 chatBox.addEventListener('keyup', (e) => e.stopPropagation());
 function updateTalk(dt) {
+  if (testView.has('ambulance') && !updateTalk.aid && player.bones) { updateTalk.aid = true; rescue = { time: 0, came: false }; }                 // ?ambulance: one is on its way
+  if (testView.has('report') && !updateTalk.told && player.bones && reportable()) { updateTalk.told = true; setPhone(true); callPolice(); if (call?.report) policeChoice(testView.get('report') === 'arrest' ? 'arrest' : 'wanted'); } // ?report=arrest
   if (testView.has('phonesay') && !updateTalk.rang) { // ?phonesay=hello: on the phone to a friend, saying that
     updateTalk.rang = true;
     if (!friends.length) friends.push('Marcus');
@@ -1627,7 +1643,7 @@ function updateTalk(dt) {
     setTimeout(() => {
       for (let frame = 0; frame < Number(testView.get('sim')); frame++) step(1 / 30);
       const p = player.group.position;
-      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
+      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} reports ${reports.map((one) => one.kind + ":" + one.npc.state + ":" + one.time.toFixed(0)).join(",") || "none"} people ${npcs.filter((one) => !one.away).length} twister ${twister.strength.toFixed(2)} wrecked ${airport.cottages.filter((one) => one.wrecked).length} flood ${floodLevel.toFixed(2)} building ${building ? building.built.toFixed(2) : "no"} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
     }, 0);
   }
   if (chatOpen) { // while he is typing, nothing else happens, and they wait to hear it
@@ -2634,11 +2650,11 @@ function updateSmuggle() {
 }
 
 // --- Hurricanes ---------------------------------------------------------------------------------------------
-// Every tenth day a hurricane comes through, from 11 in the morning until 2 in the afternoon. His phone
+// On a hurricane day one comes through at 11 in the morning and blows for three minutes. His phone
 // warns him the day before and again that morning. While it blows: driving rain, a dark sky, thunder
 // and lightning, a wind that shoves him about, things flying through the air, a deadly sea, and no
 // flights. Indoors he is safe.
-const STORM_FROM = 11, STORM_TO = 14;
+const STORM_FROM = 11, STORM_TO = 11 + 180 / 3600 * 24, STORM_RAMP = 0.12; // (three minutes of real time: 1.2 hours on the game's clock)
 let storm = 0, stormClock = 0, debrisWait = 8, thunderWait = 5, gustWait = 0, stormTold = '', stormTested = false;
 // Each day has its own weather: sunny six days in ten, windy two, and a hurricane two.
 const WEATHER = { sunny: ['☀', 'Sunny'], windy: ['💨', 'Windy'], hurricane: ['🌀', 'Hurricane'] };
@@ -2672,7 +2688,7 @@ function weatherLine() {
 function updateStorm(dt) {
   if (testView.has('day') && !stormTested) { stormTested = true; day = Number(testView.get('day')); }
   // How hard it is blowing: it builds over half an hour of the game's day, and dies away the same.
-  const rise = Math.min(1, Math.max(0, (hourNow - STORM_FROM) / 0.5)), fall = Math.min(1, Math.max(0, (STORM_TO - hourNow) / 0.5));
+  const rise = Math.min(1, Math.max(0, (hourNow - STORM_FROM) / STORM_RAMP)), fall = Math.min(1, Math.max(0, (STORM_TO - hourNow) / STORM_RAMP));
   const want = testView.has('storm') ? 1 : stormDay() ? Math.min(rise, fall) : 0;
   storm += (want - storm) * Math.min(1, 1.5 * dt);
   if (storm < 0.002) storm = 0;
@@ -2731,6 +2747,100 @@ function updateStorm(dt) {
       sfx('crash');
       toast(`WHACK. You are hit by ${what}. Get indoors!`);
       hurtPlayer(12);
+    }
+  }
+}
+
+// --- The tornado, the flood, and the builders ---------------------------------------------------------------
+// In every hurricane a tornado comes down on Kingston and goes from house to house, tearing four or five of
+// them to pieces, and the low ground of Jamaica floods ankle-deep. When the storm has passed the water drains
+// away, and the two builders from the yard go round the wrecked houses and put each one back up.
+const twister = createTornado(scene);
+let twisterRun = null, floodLevel = 0, building = null, twisterHit = 0, roarWait = 0;
+const buildersNow = () => airport.builders.map((spot) => (npcs.cashiers || []).find((one) => one.spot === spot)).filter(Boolean);
+function sendBuilders(house) { // to stand at the front of a house, or (with nothing) back at their yard
+  buildersNow().forEach((one, i) => {
+    if (house) one.home.set(house.x + (i ? 1.6 : -1.6), 0.68, house.z + (house.d / 2 + 2.6) * (i ? 1 : -1));
+    else one.home.set(one.spot.x, 0.68, one.spot.z);
+    one.facing = house ? Math.atan2(house.x - one.home.x, house.z - one.home.z) : one.spot.facing;
+    one.group.rotation.y = one.facing;
+  });
+}
+function updateTwister(dt) {
+  const here = player.group.position, onIsland = here.x > 2300 && here.z > -500;
+  // It touches down once the hurricane is at full strength (or with ?twister, straight away).
+  if ((storm > 0.85 || testView.has('twister')) && !twisterRun && twisterHit !== day) {
+    twisterHit = day;
+    const standing = airport.cottages.filter((house) => !house.wrecked).sort(() => Math.random() - 0.5).slice(0, 4 + Math.floor(Math.random() * 2)).sort((a, b) => a.x - b.x);
+    if (standing.length) {
+      twisterRun = { targets: standing, next: 0, leaving: false, wrecked: 0 };
+      twister.at.set(standing[0].x - 70, 0.68, standing[0].z - 35);
+      sfx('error');
+      toast(onIsland ? 'TORNADO! A twister has come down on Kingston. Stay well away from it!' : 'Your phone buzzes. TORNADO WARNING: a twister has touched down in Kingston, Jamaica.');
+      if (building) { building = null; sendBuilders(null); }
+    }
+  }
+  if (twisterRun) {
+    const goal = twisterRun.leaving ? null : twisterRun.targets[twisterRun.next];
+    twister.strength = Math.min(1, twister.strength + (twisterRun.leaving && (storm < 0.3 && !testView.has('twister') || twisterRun.gone > 14) ? -dt * 0.4 : dt * 0.5));
+    const gx = goal ? goal.x : twister.at.x + 40, gz = goal ? goal.z : twister.at.z - 25, far = Math.hypot(gx - twister.at.x, gz - twister.at.z) || 1, pace = 9 * dt;
+    twister.at.x += (gx - twister.at.x) / far * pace + Math.sin(airClock * 1.3) * 2 * dt; // it wanders as it comes
+    twister.at.z += (gz - twister.at.z) / far * pace + Math.cos(airClock * 0.9) * 2 * dt;
+    twister.at.y = Math.max(0.68, terrainAt(twister.at.x, twister.at.z));
+    if (goal && far < 3.5) {
+      wreck(goal, 0.68);
+      twisterRun.wrecked++;
+      if (Math.hypot(here.x - goal.x, here.z - goal.z) < 160) sfx('crash');
+      if (++twisterRun.next >= twisterRun.targets.length) { twisterRun.leaving = true; twisterRun.gone = 0; }
+    }
+    if (twisterRun.leaving) twisterRun.gone += dt;
+    // Near it: a roar, and it drags him in. In it: it picks him up and throws him.
+    const away = Math.hypot(here.x - twister.at.x, here.z - twister.at.z), safe = driving || trip || jailed > 0 || downed;
+    if (away < 150 && (roarWait -= dt) <= 0) { roarWait = 0.5; sfx('gust'); }
+    if (!safe && away < 30 && away > 0.5 && twister.strength > 0.5) {
+      const pull = (1 - away / 30) * 5 * dt;
+      here.x += (twister.at.x - here.x) / away * pull;
+      here.z += (twister.at.z - here.z) / away * pull;
+      cam.yaw += Math.sin(airClock * 9) * 0.2 * (1 - away / 30) * dt;
+      if (away < 5 && (twisterRun.threw || 0) <= 0) {
+        twisterRun.threw = 2.5;
+        if (health <= 40) deathCause = 'The tornado picked you up and threw you across Kingston.';
+        sfx('crash');
+        toast('THE TORNADO HAS YOU! It flings you through the air.');
+        here.x += (Math.random() - 0.5) * 30; here.z += (Math.random() - 0.5) * 30;
+        hurtPlayer(40);
+      }
+    }
+    twisterRun.threw = (twisterRun.threw || 0) - dt;
+    if (twisterRun.leaving && twister.strength <= 0) {
+      toast(`The tornado has gone. ${twisterRun.wrecked} house${twisterRun.wrecked === 1 ? '' : 's'} in Kingston ${twisterRun.wrecked === 1 ? 'is' : 'are'} in pieces. The builders will put them back up.`);
+      twisterRun = null;
+    }
+  } else twister.strength = Math.max(0, twister.strength - dt);
+  updateTornado(twister, airClock, dt);
+  for (const house of airport.cottages) updateWreck(house, dt);
+
+  // The flood: the water comes up over the low ground in the storm, and drains away slowly afterwards.
+  floodLevel = THREE.MathUtils.clamp(floodLevel + (storm > 0.5 || testView.has('flood') ? dt / 35 : -dt / 80), 0, 1);
+  airport.flood.visible = floodLevel > 0.01;
+  airport.flood.position.y = 0.68 - 0.25 + 0.55 * floodLevel + Math.sin(airClock * 1.1) * 0.015; // ankle-deep at its height
+  if (floodLevel > 0.5 && onIsland && !updateTwister.floodTold) { updateTwister.floodTold = true; toast('The streets of Jamaica are flooding. The water is up to your ankles.'); }
+  if (floodLevel <= 0) updateTwister.floodTold = false;
+
+  // The builders: once the storm is over they take the wrecked houses one at a time. About forty seconds each.
+  if (storm < 0.05 && !twisterRun) {
+    if (!building) {
+      building = airport.cottages.find((house) => house.wrecked && house.fall >= 1) || null;
+      if (building) { sendBuilders(building); if (onIsland) toast('The builders are out: Kingston is being put back together, house by house.'); }
+    }
+    if (building) {
+      building.built = Math.min(1, building.built + dt / (testView.has('quickbuild') ? 4 : 40));
+      if (Math.floor(building.built * 40) !== Math.floor((building.built - dt / 40) * 40) && Math.hypot(here.x - building.x, here.z - building.z) < 40) sfx('wrench'); // hammering
+      if (building.built >= 1) {
+        updateWreck(building, 0);
+        building = null;
+        if (!airport.cottages.some((house) => house.wrecked)) { sendBuilders(null); if (onIsland) toast('The last house is finished. Kingston is whole again.'); }
+      }
     }
   }
 }
@@ -2980,9 +3090,13 @@ function drawPhone() {
     : '<div style="opacity:0.75;padding:10px 4px">No friends yet.<br><br>Face somebody, press <b>T</b> and ask: <i>"will you be my friend?"</i><br><br>They only go in here if they say yes.</div>';
   phoneEl.innerHTML = `<div style="text-align:center;font-size:11px;opacity:0.6">Day ${day} · ${String(Math.floor(hourNow)).padStart(2, '0')}:${String(Math.floor(hourNow % 1 * 60)).padStart(2, '0')} · Bank G$ ${bank.toLocaleString('en-US')}</div>
     ${weatherLine()}
+    <div style="display:flex;gap:6px;margin-top:8px">
+      <div style="flex:1;padding:6px 4px;border-radius:9px;background:#7a1a12;text-align:center;font-size:12px"><b style="font-size:14px">A</b> · Ambulance</div>
+      <div style="flex:1;padding:6px 4px;border-radius:9px;background:#1c3f8a;text-align:center;font-size:12px"><b style="font-size:14px">C</b> · Police</div>
+    </div>
     <div style="font-size:18px;font-weight:bold;margin:8px 0 6px">Friends</div>${list}
     <div style="min-height:70px;margin-top:10px;padding:8px;background:#1b1f27;border-radius:10px;color:#ffe9a0">${phoneNote}</div>
-    <div style="margin-top:8px;font-size:11px;opacity:0.6;text-align:center">${call ? '<b style="color:#8fe08f">T to talk back</b> · H to hang up · ' : friends.length ? 'Press a number to call · ' : ''}P to put it away</div>`;
+    <div style="margin-top:8px;font-size:11px;opacity:0.6;text-align:center">${call?.report ? '<b style="color:#8fe08f">1 wanted · 2 arrested</b> · H to hang up · ' : call ? '<b style="color:#8fe08f">T to talk back</b> · H to hang up · ' : friends.length ? 'Press a number to call · ' : ''}P to put it away</div>`;
 }
 function setPhone(open) {
   if (open && ((driving && truck.plane) || trip || jailed > 0 || chatOpen)) return;
@@ -3042,6 +3156,13 @@ function phoneSay(text, atOnce) {
   showCall();
   const answer = () => { // they take a moment, then answer
     if (call !== line || !phoneOpen) return;
+    if (line.emergency === 'ambulance') { // he has told them where he is
+      line.lines.push(['Ambulance', `Got it: "${text}". Stay exactly where you are. An ambulance is on its way.`]);
+      rescue = { time: 0, came: false };
+      showCall();
+      setTimeout(() => { if (call === line) hangUp('The ambulance is coming. Stay where you are.'); }, 2500);
+      return;
+    }
     const reply = friendReply(line.name, text);
     line.lines.push([line.name, reply.text]);
     if (reply.gift) { money += reply.gift; showMoney(); sfx('coin'); persist(); }
@@ -3060,6 +3181,9 @@ function phoneKey(code) {
     return;
   }
   if (call && code === 'KeyH') { sfx('click'); return hangUp('Call ended.'); }
+  if (call?.report) { if (code === 'Digit1' || code === 'Digit2') policeChoice(code === 'Digit1' ? 'wanted' : 'arrest'); return; }
+  if (!call && code === 'KeyA') return callAmbulance();
+  if (!call && code === 'KeyC') return callPolice();
   const name = friends[['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9'].indexOf(code)];
   if (!name) return;
   call = null;
@@ -3079,6 +3203,118 @@ function phoneKey(code) {
     } else call.lines.push([name, PHONE_LINES[Math.floor(Math.random() * PHONE_LINES.length)]]);
     showCall();
   }, 1500);
+}
+
+// --- Emergency calls ------------------------------------------------------------------------------------
+// A for an ambulance: they ask where you are, you tell them (T, and type it), and a few seconds later one
+// pulls up and takes you to the nearest doctor. C for the police, about whoever is nearest to you: they can
+// be put on the wanted list (they run for it, and the police hunt them) or arrested on the spot.
+let rescue = null;
+const reports = [];
+const ambulance = buildCar(renderer, 'jeep', 0xf4f4f0).group;
+{
+  const red = new THREE.MeshStandardMaterial({ color: 0xd9281e, roughness: 0.5 }), box = (material, w, h, d, x, y, z) => { const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material); mesh.position.set(x, y, z); ambulance.add(mesh); return mesh; };
+  for (const side of [-1, 1]) { box(red, 0.03, 0.2, 3.4, side * 1.0, 0.95, 0); box(red, 0.03, 0.5, 0.16, side * 1.01, 1.3, -0.9); box(red, 0.03, 0.16, 0.5, side * 1.01, 1.3, -0.9); } // a stripe and a cross on each side
+  ambulance.userData.lamps = [box(new THREE.MeshBasicMaterial({ color: 0xff2a1a }), 0.5, 0.16, 0.24, -0.35, 1.98, 0.2), box(new THREE.MeshBasicMaterial({ color: 0x2a6aff }), 0.5, 0.16, 0.24, 0.35, 1.98, 0.2)];
+  ambulance.visible = false;
+  scene.add(ambulance);
+}
+function callAmbulance() {
+  if (wanted > 0) { sfx('error'); phoneNote = '<b>Ambulance:</b> "The police are after you. We are not coming near you until that is sorted out."'; return drawPhone(); }
+  if (rescue) { phoneNote = '<b>Ambulance:</b> "We are already on our way. Stay where you are."'; return drawPhone(); }
+  sfx('megaphone');
+  call = { name: 'Ambulance', emergency: 'ambulance', lines: [['Ambulance', 'Ambulance service. Where are you? (Press T and tell us.)']] };
+  showCall();
+}
+const reportable = () => {
+  let best = null, nearest = 15;
+  for (const one of npcs) {
+    if (one.away || one.state === 'dead' || one.officer || one.fighter !== undefined) continue;
+    const far = Math.hypot(one.group.position.x - player.group.position.x, one.group.position.z - player.group.position.z);
+    if (far < nearest && Math.abs(one.group.position.y - player.group.position.y) < 2.5) { nearest = far; best = one; }
+  }
+  return best;
+};
+function callPolice() {
+  sfx('megaphone');
+  if (wanted > 0) { phoneNote = '<b>Police:</b> "Funny you should ring. We are looking for you. Stay right there."'; return drawPhone(); }
+  const who = reportable();
+  if (!who) { phoneNote = '<b>Police:</b> "Who are you reporting? There is nobody near you." (Stand within a few steps of them and call again.)'; return drawPhone(); }
+  if (who.gang) { phoneNote = '<b>Police:</b> "The Sharks? We do not send one car into their streets. Sorry."'; return drawPhone(); }
+  if (reports.some((one) => one.npc === who)) { phoneNote = '<b>Police:</b> "We are already dealing with that one."'; return drawPhone(); }
+  call = { name: 'Police', report: who, lines: [['Police', `Police. You are reporting ${who.name || 'the person nearest to you'}. Press 1 to put them on the WANTED list, or 2 to have them ARRESTED.`]] };
+  showCall();
+}
+function policeChoice(kind) {
+  const line = call, who = line.report;
+  line.lines.push([null, kind === 'wanted' ? 'Put them on the wanted list.' : 'Arrest them.'], ['Police', 'A unit is on its way. Keep out of the way.']);
+  line.report = null;
+  showCall();
+  reports.push({ npc: who, kind, time: 0, name: who.name || 'the suspect', step: 0 });
+  setTimeout(() => { if (call === line) hangUp('The police are on their way.'); }, 2500);
+}
+function updateEmergency(dt) {
+  // The ambulance: a few seconds after the call it is there, and then you are at the doctor's.
+  if (rescue) {
+    rescue.time += dt;
+    for (const [i, lamp] of ambulance.userData.lamps.entries()) lamp.visible = Math.floor(rescue.time * 5) % 2 === i;
+    if (!rescue.came && rescue.time > (testView.has('ambulance') ? 0.5 : 5)) {
+      rescue.came = true;
+      if (driving || boating || trip || jailed > 0 || downed || wanted > 0) { rescue = null; toast('The ambulance could not get to you.'); return; }
+      const here = player.group.position, side = player.group.rotation.y + Math.PI / 2;
+      ambulance.position.set(here.x + Math.sin(side) * 4, Math.max(here.y, 0) + 0.03, here.z + Math.cos(side) * 4);
+      ambulance.rotation.y = player.group.rotation.y;
+      ambulance.visible = true;
+      sfx('megaphone'); setTimeout(() => sfx('megaphone'), 500);
+      toast('The ambulance pulls up beside you. The crew help you into the back.');
+      setTimeout(() => { fadeEl.style.opacity = 1; }, testView.has('ambulance') ? 99999 : 2200);
+      setTimeout(() => {
+        if (!rescue) return;
+        const doctor = here.x > 2300 ? DOCTORS[1] : DOCTORS[0], fee = Math.min(25, money + bank);
+        if (money >= fee) money -= fee; else { bank -= fee - money; money = 0; }
+        here.set(doctor.x, doctor.jm ? 0.68 : 0.15, doctor.z);
+        health = Math.max(health, 60);
+        ambulance.visible = false;
+        fadeEl.style.opacity = 0;
+        rescue = null;
+        showHealth(); showMoney(); persist();
+        toast(`The ambulance takes you to ${doctor.place}${fee ? ` (${gs(fee)} for the ride)` : ', free of charge'}. ${doctor.name} is right here: press E to be treated.`);
+      }, testView.has('ambulance') ? 99999 : 3400);
+    }
+  }
+  // The police, dealing with whoever was reported.
+  for (let i = reports.length - 1; i >= 0; i--) {
+    const report = reports[i], who = report.npc;
+    report.time += dt;
+    if (who.away || who.state === 'dead') { reports.splice(i, 1); continue; }
+    if (report.kind === 'arrest') {
+      if (report.step === 0 && report.time > 4) {
+        report.step = 1;
+        sfx('megaphone');
+        who.state = 'idle'; who.timer = 9; who.talkTime = 8;
+        speak(who, any(['Me?! What did I do?', 'Officer, there is some mistake!', 'I want a lawyer!', 'Mi neva do nuttin!']), 3.5);
+        toast(`POLICE! "${report.name}, you are under arrest. Hands where we can see them."`);
+      } else if (report.step === 1 && report.time > 7.5) {
+        arrestNpc(who);
+        toast(`Two officers put ${report.name} in the back of a patrol car and drive off to the cells.`);
+        reports.splice(i, 1);
+      }
+    } else {
+      if (report.step === 0 && report.time > 1.5) {
+        report.step = 1;
+        scareNpc(who, 30);
+        toast(`${report.name} is now WANTED. They have seen the patrol cars and are running for it.`);
+      }
+      if (report.step === 1 && Math.floor(report.time / 3) !== Math.floor((report.time - dt) / 3)) speak(who, '★ WANTED ★', 3.2);
+      if (report.step === 1 && report.time > 14) {
+        const caught = testView.get('caught') !== 'no' && (testView.get('caught') === 'yes' || Math.random() < 0.65);
+        if (caught) sfx('megaphone');
+        toast(caught ? `The police have caught ${report.name}. Off to the cells.` : `${report.name} has given the police the slip. They got away.`);
+        arrestNpc(who);
+        reports.splice(i, 1);
+      }
+    }
+  }
 }
 
 // --- Sharp Cuts: haircuts ----------------------------------------------------------------------------
@@ -3431,6 +3667,7 @@ if (testView.has('at')) { // ?at=x,z starts the player somewhere else
 if (testView.has('camh')) Object.assign(cam, { height: Number(testView.get('camh')), pitch: 0.02 }); // ?camh=1.7 puts the camera at head height
 if (testView.has('face')) player.group.rotation.y = Number(testView.get('face')); // ?face=1.57 turns him
 if (testView.has('yaw')) cam.yaw = Number(testView.get('yaw')); // ?yaw=1.5 turns the camera
+if (testView.has('pitch')) setTimeout(() => { cam.pitch = Number(testView.get('pitch')); }, 0); // ?pitch=-0.3 tips it up at the sky
 if (testView.has('dist')) Object.assign(cam, { distance: Number(testView.get('dist')), pitch: 0.3, height: 0.9 }); // ?dist=2 moves it in close and low
 if (testView.has('front')) {
   player.group.rotation.y = 0;
@@ -3523,6 +3760,7 @@ const npcs = createNpcs(scene, MAP_SIZE / 2, testView.has('npc') ? new THREE.Vec
    { x: 500, z: 13.2, facing: Math.PI, name: 'Dr Rivera', special: true, dye: 'doctor', say: 'Press E and I will take a look at you.' }, // the doctor in Miami General Hospital
    ...airport.swimmers, ...[[990, -52, 'Brad'], [1002, -16, 'Kayla'], [984, 20, 'Marcus'], [1010, 44, 'Jess']].map(([x, z, name], i) => ({ x, z, facing: 0, name, woman: i % 2 === 1, swimmer: true })), // people swimming, off Jamaica and off Miami beach
    cuba.barman, ...cuba.people,                                    // the barman on the plaza in Cuba
+   ...airport.builders,                            // the two builders in Kingston
    airport.police.officer, ...airport.police.prisoners, // Kingston's desk sergeant and the four prisoners in its cells
    airport.track.coach, ...airport.track.runners,  // the coach and the five other sprinters at the track
    BIGGS, BENNY, CUSTOMS,                          // the cigarette run: the man with the crates, the buyer, and the customs officer
@@ -3971,6 +4209,8 @@ function step(dt) {
   updateIllness(dt);
   updateSmuggle();
   updateStorm(dt);
+  updateTwister(dt);
+  updateEmergency(dt);
   updateTrack(dt);
   updateMug(dt);
   // The map: him, his truck, and whoever the vault job needs him to find next.
