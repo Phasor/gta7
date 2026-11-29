@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { pushOut, floorAt, waterDepthAt, seaBedAt, EAST_EDGE } from './world.js';
+import { pushOut, floorAt, waterDepthAt, seaBedAt, swellAt, EAST_EDGE } from './world.js';
 
 const WALK_SPEED = 2.4;
 const SPRINT_SPEED = 6.5;
@@ -380,7 +380,8 @@ export function updatePlayer(player, input, cameraYaw, dt, halfMap) {
   const deepest = Math.max(0, seaBedAt(group.position) - 1.3);
   const goingDown = input.crouch && !input.surface ? 1.8 : 0, goingUp = input.jump || input.surface ? 2.6 : 0;
   player.dive = swimming && deepest > 0 ? THREE.MathUtils.clamp((player.dive || 0) + (goingDown - goingUp) * dt, 0, deepest) : Math.max(0, (player.dive || 0) - 3 * dt);
-  const floor = depth > 0 ? -Math.min(depth, 1.25) + 0.9 * player.swimTilt - player.dive : floorAt(group.position);
+  const lifted = swimming ? swellAt(group.position.x, group.position.z) * Math.max(0, 1 - player.dive) : 0; // he rides up and down on the waves
+  const floor = depth > 0 ? -Math.min(depth, 1.25) + 0.9 * player.swimTilt - player.dive + lifted : floorAt(group.position);
   if (player.onGround) {
     group.position.y += (floor - group.position.y) * Math.min(1, 18 * dt); // step up or down
   } else {

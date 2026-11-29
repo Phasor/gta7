@@ -459,7 +459,7 @@ export function createAirport(scene) {
     const points = [], shades = [], faces = [];
     SHORE.forEach(([x, z], i) => {
       points.push(kx + x * 0.995, 0.2, kz + z * 0.995, kx + x * 1.13, 0.2, kz + z * 1.13, kx + x * 1.3, 0.2, kz + z * 1.3);
-      shades.push(0.45, 0.95, 0.86, 0.62, 0.2, 0.82, 0.8, 0.5, 0.1, 0.6, 0.72, 0);
+      shades.push(0.45, 0.95, 0.86, 0.36, 0.2, 0.82, 0.8, 0.3, 0.1, 0.6, 0.72, 0); // (thin: you see the sand and the fish through it)
       if (i) { const p = (i - 1) * 3; faces.push(p, p + 1, p + 3, p + 3, p + 1, p + 4, p + 1, p + 2, p + 4, p + 4, p + 2, p + 5); }
     });
     const ring = new THREE.BufferGeometry();

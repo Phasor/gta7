@@ -731,7 +731,8 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
     const toPlayerX = playerPosition.x - position.x, toPlayerZ = playerPosition.z - position.z;
     const playerDistance = Math.hypot(toPlayerX, toPlayerZ);
     // Left behind: once he is a long way off (or well behind the camera), this person is taken away and can turn up ahead instead.
-    if (npc.stream && npcs.grip?.victim !== npc && (npc.state === 'idle' || npc.state === 'walk') && !(npc.talkTime > 0)
+    if (npc.chat && npc.state !== 'idle' && npc.state !== 'walk') endChat(npc.chat); // (something more pressing came up)
+    if (npc.stream && npcs.grip?.victim !== npc && (npc.state === 'idle' || npc.state === 'walk') && !(npc.talkTime > 0) && !npc.chat
       && (playerDistance > GONE || (playerDistance > 58 && !npc.group.visible && Math.random() < dt * 0.6)
         || (playerDistance > 72 && view.drawn > MOST_DRAWN + 2 && Math.random() < dt)
         || (view.stormy && (playerDistance > 22 || !npc.group.visible) && Math.random() < dt * 0.6))) { // (and in a hurricane everybody hurries indoors) // (and when too many are on screen, the furthest specks go)
@@ -748,6 +749,17 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
     }    let pace = 0;       // 0 standing, 1 walking, 2 running
     let heading = null; // the way they want to face
     const held = npcs.grip?.victim === npc;
+    // Islanders passing close to one another sometimes stop to talk.
+    if (npc.lane?.island && !npc.chat && !held && (npc.state === 'idle' || npc.state === 'walk') && !(npc.talkTime > 0) && !npcs.threat && !view.stormy && (npc.chatWait = (npc.chatWait ?? Math.random() * 20) - dt) <= 0) {
+      npc.chatWait = 3 + Math.random() * 4; // (look again in a few seconds)
+      const friend = npcs.find((one) => one !== npc && one.lane?.island && !one.away && !one.chat && !(one.talkTime > 0) && (one.state === 'idle' || one.state === 'walk')
+        && Math.abs(one.group.position.y - position.y) < 1 && Math.hypot(one.group.position.x - position.x, one.group.position.z - position.z) < 6 && Math.hypot(one.group.position.x - position.x, one.group.position.z - position.z) > 1.2);
+      if (friend && playerDistance < 45) {
+        const talks = position.z < -500 ? CUBA_TALK : YARD_TALK;
+        npc.chat = friend.chat = { a: npc, b: friend, time: 0, next: 0.8, said: 0, lines: pick(talks) };
+        npc.state = friend.state = 'idle';
+      }
+    }
     npc.choke = (npc.choke || 0) + ((held ? 1 : 0) - (npc.choke || 0)) * Math.min(1, 5 * dt);
     if (held) npc.chokeTime = npcs.grip.time;
 
@@ -800,6 +812,22 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
         position.x += toPlayerX / playerDistance * stride;
         position.z += toPlayerZ / playerDistance * stride;
         pace = 2;
+      }
+    } else if (npc.chat && !(npc.talkTime > 0) && (npc.state === 'idle' || npc.state === 'walk')) {
+      // Stopped for a chat with somebody: they stand face to face and take turns to speak.
+      const chat = npc.chat, other = chat.a === npc ? chat.b : chat.a;
+      if (other.chat !== chat || other.away || (other.state !== 'idle' && other.state !== 'walk') || npcs.threat || view.stormy) endChat(chat);
+      else {
+        npc.state = 'idle';
+        heading = Math.atan2(other.group.position.x - position.x, other.group.position.z - position.z);
+        if (chat.a === npc && (chat.time += dt) >= chat.next) {
+          if (chat.said >= chat.lines.length) endChat(chat);
+          else {
+            const talker = chat.said % 2 ? chat.b : chat.a, line = chat.lines[chat.said++];
+            speak(talker, line, 2.6);
+            chat.next = chat.time + 2.2 + line.length * 0.03;
+          }
+        }
       }
     } else if (npc.talkTime > 0 && (npc.state === 'idle' || npc.state === 'walk')) {
       // Being spoken to: they stop and face him.
@@ -919,7 +947,7 @@ const LANES = [
 // On Jamaica: the street through the town, and two paths by the airstrip and the houses there.
 // (On Jamaica nobody keeps to a line: they wander anywhere on the island. See ISLAND below.)
 const ISLAND_AREA = { island: true, area: true };
-const HANGOUTS = [[2676, -904], [2684, -896], [2650, -918], [2700, -918], [2740, -900], [2751, -866], [2620, -918], [3180, -22], [3148, -55], [3090, -55], [3220, -55], [3232, -42], [3204, -12], [2702, -27], [2745, -22], [2830, -108], [2880, -112], [2790, -110], [2760, -5]];
+const HANGOUTS = [[2683, -924], [2696, -924], [2696, -911], [2667, -908], [2676, -904], [2684, -896], [2650, -918], [2700, -918], [2740, -900], [2751, -866], [2620, -918], [3180, -22], [3148, -55], [3090, -55], [3220, -55], [3232, -42], [3204, -12], [2702, -27], [2745, -22], [2830, -108], [2880, -112], [2790, -110], [2760, -5]];
 const LANE_ODDS = [0, 0, 0, 0, 1, 1, 1, 1, 2, 3, 4, 5]; // most people are on the main road
 const FAR = 92, GONE = 112;   // how far out people are put, and how far away they are taken off again
 const MOST_DRAWN = 14;        // no more than this many are brought into view ahead of him
@@ -1023,6 +1051,27 @@ const pick = (lines) => lines[(Math.random() * lines.length) | 0];
 const AMBIENT = ['Hot one today, huh?', 'Nice hat.', 'You seen the size of the gators in that lake?', 'Morning.', 'Excuse me.', 'I love this town.', 'Rent went up again.',
   'Did you hear about the fight club?', 'I could go for a cold beer.', 'Watch out for the Sharks round here.', 'My feet are killing me.', 'Is that the guy from the penthouse?',
   'Lost fifty at the casino last night.', 'Somebody stole my cousin\'s car.', 'Beach is lovely this time of day.', 'Hey.', 'Fish are biting off the pier, I hear.', 'Too many cops about lately.'];
+// What two islanders say when they stop for a chat: one line each, turn about.
+const YARD_TALK = [
+  ['Wah gwaan, bredda?', 'Mi deh yah, yuh know. Everyting criss.', 'Yuh a go a di dance tonight?', 'Ya mon! Mi nah miss dat.', 'Likkle more den.', 'Walk good.'],
+  ['Yow! Long time mi nuh see yuh.', 'A true. Mi did deh a country.', 'How di family?', 'Dem alright. Mama still a cook up a storm.', 'Tell har mi seh howdy.', 'Mi will. Bless up.'],
+  ['Yuh hear seh hurricane a come?', 'Again?! Lawd have mercy.', 'Mi a go board up di window dem.', 'Mi too. Cyaan tek no chance.'],
+  ['Di fish dem a bite today?', 'Nuh much. Two likkle snapper, dat a it.', 'Try down by di reef.', 'Tomorrow, if God spare life.'],
+  ['Yuh taste Miss Icilda ackee an saltfish yet?', 'Every mawnin, mon! It sweet cyaan done.', 'Mi a go get some now.', 'Hurry up, it soon finish.'],
+  ['Di sun hot today, eeh?', 'It a bun mi up! Mi need a cold drink.', 'Come we go a di beach bar.', 'Yuh a buy?', 'Cho! A yuh turn.', 'Alright, alright. Come.'],
+  ['Yuh see di race pon di track?', 'Mi see it! Di bwoy fast like lightning.', 'Him a go win gold, mi tell yuh.', 'Jamaica to di world!'],
+  ['Mi cyar bruk dung again.', 'Again? Yuh fi sell dat ole ting.', 'Who a go buy it?', 'True ting. Hahaha!'],
+  ['Yuh see di stranger wid di hat?', 'Mi see him. Him look like trouble.', 'Nah, him alright. Him buy a round a di bar.', 'Den him a mi fren!'],
+  ['Mango season soon come.', 'Mi cyaan wait. Julie mango a di best.', 'East Indian sweeter.', 'Yuh mad? Julie all day.'],
+];
+const CUBA_TALK = [
+  ['¡Oye, asere! ¿Qué bolá?', 'Aquí, en la lucha. ¿Y tú?', 'Bien, bien. ¿Dominó esta noche?', '¡Claro! Trae el ron.'],
+  ['¡Qué calor hoy!', 'Terrible. Vamos por un café.', 'Tú pagas.', '¡Siempre yo! Bueno, vamos.'],
+  ['¿Viste el carro de Yunior?', 'El rosado? ¡Qué belleza!', 'Sesenta años y camina.', 'Mejor que el mío.'],
+];
+function endChat(chat) {
+  for (const one of [chat.a, chat.b]) if (one.chat === chat) { one.chat = null; one.chatWait = 35 + Math.random() * 50; one.timer = 0.3 + Math.random(); }
+}
 const ISLAND = ['Wah gwaan?', 'Everyting irie, mon.', 'One love.', 'Respect, bredda.', 'Bless up.', 'Ya mon.', 'No problem, mon.', 'Mi deh yah.', 'Walk good.', 'Big up yuhself.', 'Soon come.', 'Yuh try di jerk chicken yet?', 'Di mountains dem look sweet today.', 'Welcome to yard!', 'Likkle more.', 'Irie.'];
 const CUBAN = ['¡Hola!', '¿Qué bolá?', 'Buenos días, amigo.', 'Bienvenido a Cuba.', '¡Qué calor!', 'You like the old cars, eh?', 'Best coffee in the world, at the plaza.', '¡Oye!', 'Tranquilo, tranquilo.', 'Dominoes tonight, you coming?', '¡Vamos!', 'Hasta luego.'];
 const SCARED = ['He\'s got a gun!', 'Don\'t shoot!', 'Whoa, whoa, easy!', 'Somebody call the police!', 'Please, I have kids!', 'Put that thing away!'];
@@ -1070,7 +1119,7 @@ export function replyTo(who, said, friends = []) {
   if (who.spot?.runner) return { text: pick(['See you on the track.', 'You will be looking at my back.', 'Good luck. You will need it.', 'Gold is mine.']) };
   if (who.spot?.swimmer) return { text: pick(['Di wata nice today!', 'Come in, mon, it warm!', 'Mind di flag, yuh hear?', 'Lovely day for a swim!']) };
   if (who.spot?.special) return { text: who.spot.say || 'Press E if you have business with me.' };
-  if (who.lane?.island && who.group.position.z < -500) { // on Cuba
+  if ((who.lane?.island || who.spot?.skin) && who.group.position.z < -500) { // on Cuba
     if (has(text, ['stupid', 'idiot', 'ugly', 'hate you', 'shut up', 'dumb', 'loser', 'moron', 'fool', 'clown'])) return { text: pick(['¿Qué dijiste?! Say that again!', '¡Ven acá!', 'You want trouble, eh?']), angry: true };
     if (has(text, ['friend', 'buddy', 'amigo', 'pals?( |$)'])) {
       if (!who.name) return { text: 'Estoy trabajando. Later.' };

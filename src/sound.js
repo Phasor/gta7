@@ -73,8 +73,8 @@ function noise(length, { filter = 'lowpass', freq = 1000, to = null, q = 0.7, vo
 }
 
 const SOUNDS = {
-  step: () => noise(0.09, { freq: 500 + Math.random() * 250, volume: 0.16 }),                       // a footstep on a hard floor
-  softStep: () => noise(0.12, { filter: 'bandpass', freq: 1400 + Math.random() * 600, q: 0.5, volume: 0.07 }), // ...and on grass
+  step: () => { noise(0.1, { freq: 520 + Math.random() * 260, volume: 0.34 }); tone(95, 0.07, { to: 60, volume: 0.1 }); },                       // a footstep on a hard floor
+  softStep: () => { noise(0.13, { filter: 'bandpass', freq: 1300 + Math.random() * 600, q: 0.5, volume: 0.2 }); noise(0.08, { freq: 260, volume: 0.12 }); }, // ...and on grass
   jump: () => noise(0.16, { filter: 'bandpass', freq: 500, to: 1500, volume: 0.1 }),
   land: () => { noise(0.14, { freq: 260, volume: 0.3 }); tone(90, 0.12, { to: 50, volume: 0.25 }); },
   whoosh: () => noise(0.14, { filter: 'bandpass', freq: 900, to: 2600, q: 1.2, volume: 0.13 }),     // a punch cutting the air
@@ -126,6 +126,18 @@ const SOUNDS = {
     const pitch = 2200 + Math.random() * 1600, notes = 2 + Math.floor(Math.random() * 4);
     for (let i = 0; i < notes; i++) tone(pitch * (1 + Math.random() * 0.2), 0.09, { to: pitch * (0.8 + Math.random() * 0.5), volume: 0.025, delay: i * 0.13 });
   },
+  // The jungle. By day: parrots, a songbird, doves and cicadas. By night: tree frogs and an owl.
+  parrot: () => { const calls = 2 + Math.floor(Math.random() * 3); for (let i = 0; i < calls; i++) tone(1500 + Math.random() * 300, 0.16, { type: 'sawtooth', to: 950, volume: 0.016, delay: i * 0.24 }); },
+  songbird: () => {
+    const scale = [1568, 1760, 1976, 2349, 2637, 3136], notes = 4 + Math.floor(Math.random() * 4);
+    let at = 0;
+    for (let i = 0; i < notes; i++) { const pitch = scale[Math.floor(Math.random() * scale.length)], long = Math.random() < 0.3 ? 0.22 : 0.1; tone(pitch, long, { to: pitch * (Math.random() < 0.5 ? 1.12 : 0.92), volume: 0.03, delay: at, attack: 0.02 }); at += long + 0.05; }
+  },
+  dove: () => { for (const [at, pitch, long] of [[0, 430, 0.22], [0.3, 520, 0.42], [0.82, 430, 0.26], [1.15, 430, 0.26]]) tone(pitch, long, { to: pitch * 0.93, volume: 0.05, delay: at, attack: 0.06 }); },
+  cicada: () => { for (let i = 0; i < 14; i++) noise(0.05, { filter: 'bandpass', freq: 5200, q: 9, volume: 0.012 * Math.sin((i + 1) / 15 * Math.PI), delay: i * 0.06 }); },
+  hummer: () => { tone(160, 0.7, { type: 'sawtooth', to: 190, volume: 0.012, attack: 0.2 }); for (let i = 0; i < 3; i++) tone(3800, 0.04, { to: 4400, volume: 0.015, delay: 0.15 + i * 0.12 }); }, // a hummingbird goes by
+  frog: () => { const pitch = 1250 + Math.random() * 250; for (let i = 0; i < 2 + Math.floor(Math.random() * 2); i++) { tone(pitch, 0.07, { volume: 0.03, delay: i * 0.5 }); tone(pitch * 1.6, 0.16, { to: pitch * 1.75, volume: 0.035, delay: i * 0.5 + 0.1, attack: 0.02 }); } }, // "ko-KEE"
+  owl: () => { for (const [at, long] of [[0, 0.16], [0.26, 0.16], [0.52, 0.5]]) tone(340, long, { to: 310, volume: 0.06, delay: at, attack: 0.05 }); },
   cricket: () => { for (let i = 0; i < 3; i++) tone(4300, 0.035, { volume: 0.012, delay: i * 0.055 }); },
 };
 
@@ -141,7 +153,7 @@ export function sfx(name) {
 // --- Sounds that follow what is going on ---------------------------------------------
 
 let last = null, travelled = 0, swum = 0, wasOnGround = true, wasWading = false;
-let doorsBefore = [], birdTimer = 2, cricketTimer = 0, siren = null;
+let doorsBefore = [], birdTimer = 2, cricketTimer = 0, siren = false, jungleTimer = 1;
 
 // state: { position, onFoot, onGround, swimming, wading, indoors, night, wanted, doors: [how open each door is, 0 to 1] }
 export function updateSound(dt, state) {
@@ -157,7 +169,7 @@ export function updateSound(dt, state) {
       if (swum > 1.5) { swum = 0; sfx('swim'); }
     } else if (state.onGround) {
       travelled += moved;
-      if (travelled > 0.85) { travelled = 0; sfx(state.wading ? 'swim' : state.hardFloor ? 'step' : 'softStep'); }
+      if (travelled > 0.85) { travelled = 0; if (state.wading) sfx('swim'); } // (no footsteps on dry land: only the splash of wading)
     }
     if (wasOnGround && !state.onGround) sfx('jump');
     if (!wasOnGround && state.onGround) sfx('land');
@@ -179,24 +191,30 @@ export function updateSound(dt, state) {
     cricketTimer -= dt;
     if (!state.night && birdTimer <= 0) { birdTimer = 1.5 + Math.random() * 5; sfx('bird'); }
     if (state.night && cricketTimer <= 0) { cricketTimer = 0.45 + Math.random() * 0.25; sfx('cricket'); }
+    // In the jungle there is always something calling.
+    if (state.jungle && (jungleTimer -= dt) <= 0) {
+      jungleTimer = 0.7 + Math.random() * 2.2;
+      const calls = state.night ? ['frog', 'frog', 'frog', 'owl'] : ['songbird', 'songbird', 'parrot', 'dove', 'cicada', 'cicada', 'hummer', 'bird'];
+      sfx(calls[Math.floor(Math.random() * calls.length)]);
+    }
   }
 
-  // The police siren wails for as long as he is wanted.
+  // The police siren: when they first come after him it wails twice (wee-ooo, wee-ooo) and then stops.
   if (state.wanted && !siren) {
-    const osc = ctx.createOscillator(), wobble = ctx.createOscillator(), depth = ctx.createGain(), gain = ctx.createGain();
+    siren = true;
+    const osc = ctx.createOscillator(), gain = ctx.createGain(), t = ctx.currentTime + 0.05, WAIL = 1.5;
     osc.type = 'triangle';
-    osc.frequency.value = 780;
-    wobble.frequency.value = 0.45;     // how fast it rises and falls
-    depth.gain.value = 240;            // how far
-    gain.gain.value = 0.13;
-    wobble.connect(depth).connect(osc.frequency);
+    for (let n = 0; n < 2; n++) {
+      osc.frequency.setValueAtTime(600, t + n * WAIL);
+      osc.frequency.linearRampToValueAtTime(1020, t + n * WAIL + 0.45);   // wee
+      osc.frequency.linearRampToValueAtTime(560, t + n * WAIL + WAIL);    // ooo
+    }
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(0.15, t + 0.05);
+    gain.gain.setValueAtTime(0.15, t + 2 * WAIL - 0.2);
+    gain.gain.linearRampToValueAtTime(0.0001, t + 2 * WAIL);
     osc.connect(gain).connect(master);
-    osc.start();
-    wobble.start();
-    siren = { osc, wobble };
-  } else if (!state.wanted && siren) {
-    siren.osc.stop();
-    siren.wobble.stop();
-    siren = null;
-  }
+    osc.start(t);
+    osc.stop(t + 2 * WAIL + 0.05);
+  } else if (!state.wanted) siren = false;
 }

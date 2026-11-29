@@ -1,5 +1,5 @@
 // The wind: how hard it is blowing (0 to 1) and a clock for its gusts. Shared by everything that bends in it.
-export const wind = { strength: { value: 0 }, time: { value: 0 } };
+export const wind = { strength: { value: 0 }, time: { value: 0 }, breeze: { value: 0.14 }, clock: { value: 0 } }; // (breeze: how much the leaves flutter. clock: always running)
 export const WIND_WAY = [-0.89, 0.45];  // the way it blows, along x and z
 export const BEND = 0.012;              // how far a tree leans: this times the wind, times the square of the height
 // Make whatever is drawn with this material lean and sway in the wind: the higher up, the further over.
@@ -72,7 +72,7 @@ export function pushOut(position, radius, canSwim = false) {
 export const EAST_EDGE = 3440;
 
 // The sea, if there is one: everything beyond x is water. docks are piers you can walk out on.
-export const sea = { active: false, x: 0, docks: [], lands: [] }; // lands: islands out at sea, as functions giving the depth of water at a place (0 on dry land), or undefined away from them
+export const sea = { active: false, x: 0, docks: [], lands: [], rough: 0, time: 0, calm: null }; // lands: islands out at sea, as functions giving the depth of water at a place (0 on dry land), or undefined away from them
 
 // The lake, if there is one: its centre, rough radius, and the jetties you may walk out on.
 export const water = { active: false, x: 0, z: 0, radius: 0, docks: [] };
@@ -166,6 +166,25 @@ export function roomLimit(position, origin, direction, maxDistance) {
 }
 
 // How far down the sea bed is at a spot (0 on land). It shelves away from the beach to nine metres, so there is room to dive.
+// The swell: how far the sea's surface stands above (or below) its resting level at a spot, right now.
+// sea.rough says how big the waves are (0 flat, 1 a red-flag day). They die away at the mainland beach,
+// and the lagoons round the islands are sheltered (sea.calm is a map of those: 1 sheltered, 0 open sea).
+// (The water's own shader works out exactly the same sum, so what you see is what he floats on.)
+const crest = (a) => { const s = 0.5 + 0.5 * Math.sin(a); return s * s * 2 - 0.75; };
+export function calmAt(x, z) {
+  const c = sea.calm;
+  if (!c) return 0;
+  const u = Math.min(c.n - 1, Math.max(0, (x - c.x0) / c.w * c.n - 0.5)), v = Math.min(c.n - 1, Math.max(0, (z - c.z0) / c.h * c.n - 0.5));
+  const i = Math.min(c.n - 2, Math.floor(u)), j = Math.min(c.n - 2, Math.floor(v)), fu = u - i, fv = v - j, at = (a, b) => c.data[b * c.n + a] / 255;
+  return (at(i, j) * (1 - fu) + at(i + 1, j) * fu) * (1 - fv) + (at(i, j + 1) * (1 - fu) + at(i + 1, j + 1) * fu) * fv;
+}
+export function swellAt(x, z) {
+  if (!sea.active || x <= sea.x || sea.rough <= 0) return 0;
+  const u = Math.min(1, (x - sea.x) / 26), fade = u * u * (3 - 2 * u) * (1 - calmAt(x, z)), t = sea.time;
+  if (fade <= 0) return 0;
+  return (crest(x * 0.165 + z * 0.02 + t * 1.15) * 0.55 + crest(x * 0.29 - z * 0.07 + t * 1.6) * 0.26 + Math.sin(x * 0.6 + z * 0.33 + t * 2.3) * 0.1) * sea.rough * fade;
+}
+
 export function seaBedAt(position) {
   return sea.active && position.x > sea.x ? Math.min(9, (position.x - sea.x) * 0.12) : 0;
 }

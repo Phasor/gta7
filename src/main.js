@@ -14,7 +14,7 @@ import { createGunShop, updateGunShop } from './gunshop.js';
 import { createCity, updateCity, WHEEL, REDS } from './city.js';
 import { sfx, updateSound } from './sound.js';
 import { createRadios, updateRadio, nextStation, stationName, radioState } from './radio.js';
-import { createSea, updateSea, updateJetSkis, jetSkiNear, seaLanding, fishingBoatNear, castOff, leaveFishingBoat, updateFishingBoat, climbAboardSpot, onBoat } from './sea.js';
+import { createSea, updateSea, shelterIslands, updateJetSkis, jetSkiNear, seaLanding, fishingBoatNear, castOff, leaveFishingBoat, updateFishingBoat, climbAboardSpot, onBoat } from './sea.js';
 import { createTurfs, updateTurfs } from './gangs.js';
 import { makeFish, rollCatch, createFishStall, SHOW_LENGTH } from './fishing.js';
 import { createPoliceStation, updatePoliceStation } from './policestation.js';
@@ -33,7 +33,7 @@ import { createMap, updateMap, toggleMap } from './map.js';
 import { createAirport, updateAirport, updatePlane, resetPlane } from './airport.js';
 import { createCuba } from './cuba.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
-import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind } from './world.js';
+import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind, sea as seaNow, swellAt } from './world.js';
 import { createGun, updateGun, fireGun, createDisplayGun, setWeapon, emitSmoke, emitBloodMist } from './gun.js';
 import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug } from './npc.js';
 
@@ -1627,7 +1627,7 @@ function updateTalk(dt) {
     setTimeout(() => {
       for (let frame = 0; frame < Number(testView.get('sim')); frame++) step(1 / 30);
       const p = player.group.position;
-      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
+      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
     }, 0);
   }
   if (chatOpen) { // while he is typing, nothing else happens, and they wait to hear it
@@ -1659,13 +1659,14 @@ function updateTalk(dt) {
 // (purple). The lifeguard always comes for you. He is not very good: he gets to you in time about
 // one time in twenty.
 const FLAGS = {
-  green: { colour: 0x2fae4a, name: 'Green flag', note: 'calm sea, go and swim', risk: 0 },
-  yellow: { colour: 0xf2c230, name: 'Yellow flag', note: 'swim with caution', risk: 0.012, trouble: 'CRAMP! You are going under!', cause: 'You drowned with cramp before the lifeguard could reach you.' },
-  red: { colour: 0xd9281e, name: 'Red flag', note: 'high waves, stay out of the water', risk: 0.1, trouble: 'A HUGE WAVE DRAGS YOU UNDER!', cause: 'The waves took you before the lifeguard could reach you.' },
+  green: { colour: 0x2fae4a, name: 'Green flag', note: 'calm sea, tiny ripples, go and swim', risk: 0 },
+  yellow: { colour: 0xf2c230, name: 'Yellow flag', note: 'medium waves, swim with caution', risk: 0.012, trouble: 'CRAMP! You are going under!', cause: 'You drowned with cramp before the lifeguard could reach you.' },
+  red: { colour: 0xd9281e, name: 'Red flag', note: 'big waves and rip currents, stay out of the water', risk: 0.1, trouble: 'A HUGE WAVE DRAGS YOU UNDER!', cause: 'The waves took you before the lifeguard could reach you.' },
   purple: { colour: 0x7a3fc0, name: 'Purple flag', note: 'dangerous sea life, stay out of the water', risk: 0.08, trouble: 'SOMETHING HAS YOU BY THE LEG!', cause: 'Something in the water got you before the lifeguard could.' },
 };
 const FLAG_DAYS = ['green', 'yellow', 'green', 'red', 'green', 'yellow', 'green', 'purple', 'green', 'yellow', 'red', 'green', 'green'];
 const RESCUE_CHANCE = 0.05;
+const RIPS = [-140, -70, 150, 240]; // where along the beach the rip currents run on a red-flag day (the water's shader draws them at the same places)
 const troubleEl = overlay('display:none;left:50%;top:22%;transform:translateX(-50%);font-weight:bold;font-size:28px;color:#fff3e0;background:rgba(150,25,15,0.85);padding:12px 24px;border-radius:10px;text-align:center');
 let splashWait = 0, splashSide = false, jawWait = 0, sharkToldAt = -99;
 let seaTrouble = null, swimTime = 0, flagShown = '', flagToldDay = 0, lifeguard = null;
@@ -1683,6 +1684,16 @@ function updateBeach(dt) {
     toast(`${flag.name} on the beach now: ${flag.note}.`);
   }
   const inSea = !driving && !boating && !downed && jailed <= 0 && ((here.x > seaParts.shoreX && here.x < seaParts.shoreX + 450) || atIsland) && waterDepthAt(here) > 0.9; // off the mainland beach, or anywhere round Jamaica
+  // The waves shove a swimmer toward the beach. On a red-flag day there are rip currents too: channels of
+  // water rushing straight out to sea. Swimming against one is hopeless; swim sideways, along the beach, to get out.
+  const outFromBeach = here.x - seaParts.shoreX, wet = !driving && !boating && !downed && jailed <= 0 && waterDepthAt(here) > 0.5 && !atIsland;
+  if (wet && outFromBeach > 1 && outFromBeach < 60 && !(player.dive > 0.6)) here.x -= seaNow.rough * 0.45 * (1 + Math.sin(seaNow.time * 1.15 + here.x * 0.165)) * dt;
+  const inRip = wet && seaNow.rough > 0.8 && outFromBeach > 3 && outFromBeach < 125 && RIPS.some((z) => Math.abs(here.z - z) < 6.5);
+  if (inRip) {
+    here.x += 3.0 * dt;
+    if (!updateBeach.ripTold) { updateBeach.ripTold = true; sfx('splash'); toast('RIP CURRENT! It is dragging you out to sea. Do not fight it: swim sideways, along the beach, to get out of it.'); }
+  } else if (updateBeach.ripTold && outFromBeach < 2) updateBeach.ripTold = false;
+  updateBeach.inRip = inRip;
   if (!seaTrouble) {
     swimTime = inSea ? swimTime + dt : 0;
     if (inSea && flag.risk && (testView.has('drown') || (swimTime > 3 && Math.random() < flag.risk * dt))) { // it goes wrong
@@ -1782,7 +1793,7 @@ function underwaterLook(dt) {
       : headUnder ? 'Hold C to go deeper  ·  Space to come up' : 'Hold C to dive under the water';
     usePrompt.style.display = 'block';
   }
-  const under = camera.position.y < 0.17 && camera.position.x > seaParts.shoreX;
+  const under = camera.position.y < 0.17 + swellAt(camera.position.x, camera.position.z) && camera.position.x > seaParts.shoreX;
   if (under) {
     if (!wasUnder) { fogKeep.copy(scene.fog.color); sfx('splash'); camera.far = 76; camera.updateProjectionMatrix(); }
     scene.fog.near = 0.5;
@@ -2114,8 +2125,9 @@ const airport = createAirport(scene);
 const islandTraffic = createIslandTraffic(scene, renderer, airport.islandRoad); // cars and motorbikes on Jamaica's road
 // Cuba, north of Jamaica: another place the planes fly to.
 const cuba = createCuba(scene, renderer);
+shelterIslands(seaParts); // (the lagoons round both islands are sheltered from the big waves)
 airport.stations.push(cuba.station);
-airport.tills.push(cuba.till);
+airport.tills.push(...cuba.tills);
 
 // --- Plane tickets ---------------------------------------------------------------------------------
 // The check-in desk at Miami Airport, and the ticket huts on Jamaica and at the Palm Ave airfield,
@@ -2325,6 +2337,28 @@ Object.assign(TILLS, { cubabar: { title: 'Bar La Plaza', greeting: '¿Qué quier
   { name: 'Cuban sandwich', price: 8, blurb: 'Pork, ham, cheese and pickle, pressed hot: +40 health', use: heal(40, 'Hot, crisp and dripping. Perfect.') },
   { key: 'cigarettes', name: 'Box of cigars', price: 25, amount: 5, blurb: 'Five hand-rolled cigars. Press 4 to smoke one' },
 ] } });
+// The shops in La Habana. Gator Bucks, like the bar.
+const sip = (amount, words) => () => { health = Math.min(100, health + amount); showHealth(); sfx('drink'); toast(words); };
+Object.assign(TILLS, {
+  bodega: { title: 'Bodega La Esquina', greeting: '¿Qué necesitas, mi amor?', items: [
+    { key: 'beer', name: 'Cerveza Cristal', price: 4, amount: 1, blurb: 'A cold Cuban beer. Press 5 to drink it' },
+    { key: 'cigarettes', name: 'Pack of Populares cigarettes', price: 10, amount: 20, blurb: '20 in a pack. Press 4 to smoke one' },
+    { key: 'spray', name: 'Can of bug spray', price: 4, amount: 3, blurb: 'Three sprays in a can. Press B: no mosquitoes for two minutes' },
+    { name: 'Bottle of water', price: 2, blurb: 'Cold, from the fridge. Drunk on the spot: +10 health', use: sip(10, 'Cold water. Just what you needed in this heat.') },
+  ] },
+  cafeteria: { title: 'Cafetería El Sol', greeting: 'Siéntate. ¿Tienes hambre?', items: [
+    { name: 'Ropa vieja with rice', price: 9, blurb: 'Shredded beef in tomato and peppers: +45 health', use: heal(45, 'Rich, slow-cooked and falling apart. Wonderful.') },
+    { name: 'Congrí', price: 5, blurb: 'Rice and black beans: +25 health', use: heal(25, 'A proper plateful of rice and beans.') },
+    { name: 'Guava pastelito', price: 3, blurb: 'Flaky pastry with guava jam: +12 health', use: heal(12, 'Sweet, sticky and still warm.') },
+    { name: 'Mango batido', price: 3, blurb: 'A cold mango milkshake: run faster for 45 seconds', use: boost(45, 'Ice cold mango. You feel fresh again.') },
+  ] },
+  tabaco: { title: 'Casa del Tabaco y Ron', greeting: 'The best cigars in the world, señor.', items: [
+    { key: 'cigarettes', name: 'Box of cigars', price: 25, amount: 5, blurb: 'Five hand-rolled cigars. Press 4 to smoke one' },
+    { key: 'lighter', name: 'Lighter', price: 3, amount: 1, limit: 1, blurb: 'You need one to light up' },
+    { key: 'beer', name: 'Bottle of Havana rum', price: 7, amount: 1, blurb: 'Goes in your bag: press 5 to drink it (it counts as a beer)' },
+    { key: 'snacks', name: 'Mariquitas', price: 3, amount: 1, blurb: 'Plantain chips. Press 6 to eat them: run faster for 30 seconds' },
+  ] },
+});
 // The chapel: a quiet moment at the altar puts him right, once a day.
 let prayedDay = 0;
 const atAltar = () => !driving && !boating && near(airport.altar.x, airport.altar.z, 2.0) && player.group.position.x > 3000;
@@ -2606,7 +2640,16 @@ function updateSmuggle() {
 // flights. Indoors he is safe.
 const STORM_FROM = 11, STORM_TO = 14;
 let storm = 0, stormClock = 0, debrisWait = 8, thunderWait = 5, gustWait = 0, stormTold = '', stormTested = false;
-const stormDay = () => day % 10 === 0;
+// Each day has its own weather: sunny six days in ten, windy two, and a hurricane two.
+const WEATHER = { sunny: ['☀', 'Sunny'], windy: ['💨', 'Windy'], hurricane: ['🌀', 'Hurricane'] };
+const weatherOf = (d) => {
+  if (d === day && WEATHER[testView.get('weather')]) return testView.get('weather'); // ?weather=windy
+  if (d <= 1) return 'sunny';                                                        // (a gentle first day)
+  const roll = Math.abs(Math.sin(d * 127.1 + 11.7) * 43758.5453) % 1;
+  return roll < 0.6 ? 'sunny' : roll < 0.8 ? 'windy' : 'hurricane';
+};
+const stormDay = () => weatherOf(day) === 'hurricane';
+let airClock = 0, gustGap = 6;
 const stormEl = overlay('inset:0;background:rgba(34,42,54,1);opacity:0');
 const flashEl = overlay('inset:0;background:#f4f8ff;opacity:0');
 const stormBanner = overlay('display:none;left:50%;top:60px;transform:translateX(-50%);font-weight:bold;font-size:17px;color:#fff3e0;background:rgba(150,25,15,0.85);padding:6px 16px;border-radius:8px');
@@ -2617,11 +2660,14 @@ rain.visible = false;
 scene.add(rain);
 // What the phone says about the weather.
 function weatherLine() {
-  const left = (10 - day % 10) % 10, box = (text, bad) => `<div style="margin-top:8px;padding:7px 8px;border-radius:10px;font-size:12.5px;${bad ? 'background:#7a1a12;color:#fff3e0;font-weight:bold' : 'background:#1b1f27;color:#cfe6f2'}">${text}</div>`;
+  const box = (text, bad) => `<div style="margin-top:8px;padding:7px 8px;border-radius:10px;font-size:12.5px;${bad ? 'background:#7a1a12;color:#fff3e0;font-weight:bold' : 'background:#1b1f27;color:#cfe6f2'}">${text}</div>`;
   if (storm > 0.05) return box('⚠ HURRICANE NOW. Stay indoors. All flights cancelled.', true);
   if (stormDay() && hourNow < STORM_FROM) return box(`⚠ HURRICANE WARNING: it arrives TODAY at ${STORM_FROM}:00. Get indoors and stay there.`, true);
-  if (left === 1) return box(`⚠ HURRICANE WARNING: one arrives TOMORROW at ${STORM_FROM}:00.`, true);
-  return box(`Weather: fine. Next hurricane expected in ${left || 10} day${(left || 10) > 1 ? 's' : ''}.`, false);
+  // The forecast: today and the three days after it.
+  const today = weatherOf(day), days = [0, 1, 2, 3].map((n) => { const [icon, name] = WEATHER[weatherOf(day + n)]; return `<div style="flex:1;text-align:center;${name === 'Hurricane' ? 'color:#ff9a8a;font-weight:bold' : ''}"><div style="font-size:10px;opacity:0.7">${n ? n === 1 ? 'Tomorrow' : 'Day ' + (day + n) : 'Today'}</div><div style="font-size:19px">${icon}</div><div style="font-size:10px">${name}</div></div>`; }).join('');
+  const words = today === 'hurricane' ? 'The hurricane has passed. Calm again.' : today === 'windy' ? 'Windy today: a stiff breeze in the trees.' : 'Sunny today, hardly a breath of wind.';
+  const warn = weatherOf(day + 1) === 'hurricane' ? box(`⚠ HURRICANE WARNING: one arrives TOMORROW at ${STORM_FROM}:00.`, true) : '';
+  return warn + box(`<b>Weather forecast</b><div style="margin:3px 0 6px">${words}</div><div style="display:flex;gap:2px">${days}</div>`, false);
 }
 function updateStorm(dt) {
   if (testView.has('day') && !stormTested) { stormTested = true; day = Number(testView.get('day')); }
@@ -2631,7 +2677,7 @@ function updateStorm(dt) {
   storm += (want - storm) * Math.min(1, 1.5 * dt);
   if (storm < 0.002) storm = 0;
   // The phone buzzes with a warning the day before, and again on the morning itself.
-  const told = stormDay() && hourNow < STORM_FROM ? `${day}-today` : (10 - day % 10) % 10 === 1 ? `${day}-tomorrow` : '';
+  const told = stormDay() && hourNow < STORM_FROM ? `${day}-today` : weatherOf(day + 1) === 'hurricane' ? `${day}-tomorrow` : '';
   if (told && told !== stormTold) {
     stormTold = told;
     sfx('error');
@@ -2639,12 +2685,19 @@ function updateStorm(dt) {
     if (phoneOpen) drawPhone();
   }
   npcs.stormy = storm > 0.4;
-  wind.strength.value = storm;       // the palm trees bend with it
-  wind.time.value = stormClock;
-  swayPalms(storm, stormClock, player.group.position);
+  // The air is never quite still: leaves stir on a sunny day, flutter on a windy one, and thrash in a hurricane.
+  airClock += dt;
+  const windy = weatherOf(day) === 'windy' && storm < 0.05;
+  wind.breeze.value += ((storm > 0.05 ? 1 : windy ? 0.6 : 0.14) - wind.breeze.value) * Math.min(1, dt * 0.5);
+  wind.clock.value = airClock;
+  const blowing = Math.max(storm, windy ? 0.16 + 0.04 * Math.sin(airClock * 0.6) : 0); // (on a windy day the palms lean just a little)
+  wind.strength.value = blowing;     // the palm trees bend with it
+  wind.time.value = airClock;
+  swayPalms(blowing, airClock, player.group.position);
+  if (windy && ceilingAt(player.group.position) === Infinity && (gustGap -= dt) <= 0) { gustGap = 9 + Math.random() * 10; sfx('gust'); }
   stormEl.style.opacity = 0.5 * storm;
   flashEl.style.opacity = Math.max(0, Number(flashEl.style.opacity) - dt * 5);
-  const here = player.group.position, indoors = ceilingAt(here) !== Infinity, under = camera.position.y < 0.17 && here.x > seaParts.shoreX;
+  const here = player.group.position, indoors = ceilingAt(here) !== Infinity, under = camera.position.y < 0.17 + swellAt(camera.position.x, camera.position.z) && here.x > seaParts.shoreX;
   stormBanner.style.display = storm > 0.3 ? 'block' : 'none';
   stormBanner.textContent = indoors ? 'HURRICANE · you are safe indoors' : 'HURRICANE · GET INDOORS';
   rain.visible = storm > 0.02 && !indoors && !under;
@@ -3469,7 +3522,7 @@ const npcs = createNpcs(scene, MAP_SIZE / 2, testView.has('npc') ? new THREE.Vec
    gatorBank.userData.teller, VAULT_PEOPLE.stranger, VAULT_PEOPLE.lenny, ...VAULT_PEOPLE.holders, // the bank teller, and the six people in the vault job
    { x: 500, z: 13.2, facing: Math.PI, name: 'Dr Rivera', special: true, dye: 'doctor', say: 'Press E and I will take a look at you.' }, // the doctor in Miami General Hospital
    ...airport.swimmers, ...[[990, -52, 'Brad'], [1002, -16, 'Kayla'], [984, 20, 'Marcus'], [1010, 44, 'Jess']].map(([x, z, name], i) => ({ x, z, facing: 0, name, woman: i % 2 === 1, swimmer: true })), // people swimming, off Jamaica and off Miami beach
-   cuba.barman,                                    // the barman on the plaza in Cuba
+   cuba.barman, ...cuba.people,                                    // the barman on the plaza in Cuba
    airport.police.officer, ...airport.police.prisoners, // Kingston's desk sergeant and the four prisoners in its cells
    airport.track.coach, ...airport.track.runners,  // the coach and the five other sprinters at the track
    BIGGS, BENNY, CUSTOMS,                          // the cigarette run: the man with the crates, the buyer, and the customs officer
@@ -3802,7 +3855,8 @@ function step(dt) {
   updateGasStation(gasStation, player.group.position, dt);
   updateGunShop(gunShop, player.group.position, dt);
   updateCity(city, player.group.position, dt);
-  updateSea(seaParts, time);
+  if (testView.has('rough')) seaParts.roughNow = Number(testView.get('rough')); // ?rough=1 sets how big the waves are
+  updateSea(seaParts, time, dt, camera.position, storm > 0.3 ? 'storm' : flagShown || 'green');
   const swimmer = !driving && !boating && !downed && jailed <= 0 && waterDepthAt(player.group.position) > 0.9 ? player.group.position : null;
   updateSeaLife(seaLife, time, dt, player.group.position, flagShown === 'purple', swimmer);
   // A shark that reaches him bites, and goes on biting.
@@ -4012,6 +4066,7 @@ function step(dt) {
     indoors: ceilingAt(here) < Infinity,
     hardFloor: ceilingAt(here) < Infinity || (here.z > -9.2 && here.z < 0.2) || here.x > 600, // indoors, on the street, or in the city
     night: isNight(),
+    jungle: here.x > 2300 && here.z > -500 && terrainAt(here.x, here.z) > 1.3, // up in Jamaica's wooded hills
     wanted: wanted > 0,
     doors: [house.userData.open, house.userData.garageOpen, house.userData.fridgeAmount, store.userData.open, gasStation.userData.open,
       gunShop.userData.open, gym.open, policeStation.userData.open, ...city.doors.map((door) => door.open), beerShop.userData.open, miamiPD.userData.open, gatorBank.userData.open],

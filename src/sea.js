@@ -6,12 +6,13 @@
 // bob further out.
 import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
-import { sea, addObstacle, addFloor, addInterior, waterDepthAt, EAST_EDGE } from './world.js';
+import { sea, addObstacle, addFloor, addInterior, waterDepthAt, swellAt, EAST_EDGE } from './world.js';
 import { clearings, daylight } from './grass.js';
 import { block, canvasTexture, speckle, makeMaterials, addPalm } from './house.js';
 import { label } from './store.js';
 
 const SAND = 0.15;         // the beach stands a little above the grass
+const WATER_CELL = 1.5;    // the size of the smallest squares the water's surface is made of, under the camera
 const WATER = 0.17;
 const PIER = 0.8;          // height of the pier's deck
 
@@ -27,6 +28,9 @@ function seaShader(shoreX, fog, sunDirection) {
       time: { value: 0 },
       daylight,
       shoreX: { value: shoreX },
+      rough: { value: 0 },
+      calmMap: { value: null },
+      calmBox: { value: new THREE.Vector4(0, 0, 1, 1) },
       sunDir: { value: sunDirection.clone().normalize() },
       hazeColor: { value: fog.color },
       hazeRange: { value: new THREE.Vector2(fog.near, fog.far) },
@@ -35,15 +39,36 @@ function seaShader(shoreX, fog, sunDirection) {
       uniform mat4 textureMatrix;
       varying vec3 vWorld;
       varying vec4 vMirror;
+      uniform float time, shoreX, rough;
+      uniform sampler2D calmMap;
+      uniform vec4 calmBox;
+      float crest(float a) { float s = 0.5 + 0.5 * sin(a); return s * s * 2.0 - 0.75; }
+      // The swell: big waves rolling in toward the beach. (world.js has the same sum, for whatever floats.)
+      float swell(vec2 p) {
+        float calm = texture2D(calmMap, (p - calmBox.xy) * calmBox.zw).r;
+        float fade = smoothstep(0.0, 26.0, p.x - shoreX) * (1.0 - calm);
+        return (crest(p.x * 0.165 + p.y * 0.02 + time * 1.15) * 0.55 + crest(p.x * 0.29 - p.y * 0.07 + time * 1.6) * 0.26 + sin(p.x * 0.6 + p.y * 0.33 + time * 2.3) * 0.1) * rough * fade;
+      }
       void main() {
         vec4 world = modelMatrix * vec4(position, 1.0);
+        world.y += swell(world.xz);
         vWorld = world.xyz;
         vMirror = textureMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * viewMatrix * world;
       }`,
     fragmentShader: /* glsl */ `
-      uniform float time, daylight, shoreX;
+      uniform float daylight;
       uniform vec3 sunDir, hazeColor;
+      uniform float time, shoreX, rough;
+      uniform sampler2D calmMap;
+      uniform vec4 calmBox;
+      float crest(float a) { float s = 0.5 + 0.5 * sin(a); return s * s * 2.0 - 0.75; }
+      // The swell: big waves rolling in toward the beach. (world.js has the same sum, for whatever floats.)
+      float swell(vec2 p) {
+        float calm = texture2D(calmMap, (p - calmBox.xy) * calmBox.zw).r;
+        float fade = smoothstep(0.0, 26.0, p.x - shoreX) * (1.0 - calm);
+        return (crest(p.x * 0.165 + p.y * 0.02 + time * 1.15) * 0.55 + crest(p.x * 0.29 - p.y * 0.07 + time * 1.6) * 0.26 + sin(p.x * 0.6 + p.y * 0.33 + time * 2.3) * 0.1) * rough * fade;
+      }
       uniform vec2 hazeRange;
       uniform sampler2D tDiffuse;
       varying vec3 vWorld;
@@ -64,8 +89,10 @@ function seaShader(shoreX, fog, sunDirection) {
       void main() {
         vec2 p = vWorld.xz;
         float out_ = p.x - shoreX;                       // metres out from the water's edge
-        float h = waves(p);
-        vec3 normal = normalize(vec3(h - waves(p + vec2(0.25, 0.0)), 1.8, h - waves(p + vec2(0.0, 0.25))));
+        if (out_ < 0.0) discard;                         // (the sheet of water follows the camera about: none of it on the land)
+        float h = waves(p), big = swell(p), chop = 0.4 + 1.3 * rough;   // a green-flag day: only tiny shimmers
+        vec3 normal = normalize(vec3((h - waves(p + vec2(0.25, 0.0))) * chop + (big - swell(p + vec2(0.5, 0.0))) * 3.6, 1.8,
+                                     (h - waves(p + vec2(0.0, 0.25))) * chop + (big - swell(p + vec2(0.0, 0.5))) * 3.6));
         vec3 toEye = cameraPosition - vWorld;
         float dist = length(toEye);
         vec3 v = toEye / dist;
@@ -80,9 +107,13 @@ function seaShader(shoreX, fog, sunDirection) {
         }
 
         // Clear turquoise in the shallows, deepening to blue further out.
-        vec3 col = mix(vec3(0.04, 0.60, 0.62), vec3(0.02, 0.26, 0.48), smoothstep(0.0, 70.0, out_));
+        vec3 col = mix(vec3(0.02, 0.62, 0.66), vec3(0.01, 0.30, 0.55), smoothstep(0.0, 70.0, out_));
         col = mix(col, vec3(0.02, 0.16, 0.36), smoothstep(60.0, 400.0, out_));
         col *= 0.88 + 0.24 * noise(p * 0.12 + time * 0.02);
+
+        // A net of sunlight dancing on the sand, seen through the shallows.
+        float net = pow(1.0 - abs(noise(p * 0.9 + time * 0.3) - noise(p * 0.9 - time * 0.25 + 7.0)), 9.0);
+        col += vec3(0.9, 1.0, 0.85) * net * 0.22 * (1.0 - smoothstep(0.0, 45.0, out_));
 
         // Sky reflected at low angles, and the sun sparkling on the waves.
         float glance = pow(1.0 - max(dot(normal, v), 0.0), 3.0);
@@ -96,14 +127,26 @@ function seaShader(shoreX, fog, sunDirection) {
 
         // White foam: a wobbly line at the water's edge and lines of surf rolling in behind it.
         float edge = 1.0 - smoothstep(0.0, 1.4 + sin(p.y * 0.5 + time) * 0.6, out_);
-        float surf = smoothstep(0.62, 0.8, noise(vec2(p.y * 0.35, out_ * 0.7 + time * 0.9))) * (1.0 - smoothstep(2.0, 14.0, out_));
-        float foam = clamp(edge + surf * 0.8, 0.0, 1.0) * 0.85;
+        float surf = smoothstep(0.62, 0.8, noise(vec2(p.y * 0.35, out_ * 0.7 + time * 0.9))) * (1.0 - smoothstep(2.0, 9.0 + 36.0 * rough, out_)) * (0.3 + rough);
+        // White horses on the tops of the big waves.
+        // The faces of the big waves are dark, their backs are light, and there is a broken line of white along each crest.
+        float slope = (swell(p + vec2(0.5, 0.0)) - big) * 2.0;
+        col *= 1.0 - clamp(slope * 1.1, -0.22, 0.45);
+        float top = crest(p.x * 0.165 + p.y * 0.02 + time * 1.15);
+        float caps = smoothstep(0.95, 1.2, top) * smoothstep(0.25, 0.7, rough) * step(0.02, abs(big)) * smoothstep(0.25, 0.6, noise(vec2(p.y * 0.3, p.x * 0.05 + time * 0.2)));
+        // Rip currents, on a red-flag day: gaps in the surf where a river of churned-up water runs straight out to sea.
+        float rip = 0.0;
+        for (int i = 0; i < 4; i++) { float zc = i == 0 ? -140.0 : i == 1 ? -70.0 : i == 2 ? 150.0 : 240.0; rip = max(rip, 1.0 - smoothstep(3.5, 8.0, abs(p.y - zc + sin(out_ * 0.08) * 2.0))); }
+        rip *= smoothstep(0.7, 0.95, rough) * smoothstep(1.0, 8.0, out_) * (1.0 - smoothstep(95.0, 130.0, out_));
+        col = mix(col, vec3(0.42, 0.52, 0.44) * daylight, rip * 0.45);                                   // sandy, stirred-up water
+        float streaks = smoothstep(0.55, 0.75, noise(vec2(p.y * 1.1, out_ * 0.22 - time * 1.5))) * rip;
+        float foam = clamp(edge + surf * 0.8 * (1.0 - rip) + caps * 0.8 + streaks * 0.6, 0.0, 1.0) * 0.85;
         col = mix(col, vec3(1.0) * daylight, foam);
 
         col = mix(col, hazeColor, smoothstep(hazeRange.x, hazeRange.y, dist));
         // Clear water: looking down you see right through to the bottom; at a low angle it is all reflection.
-        float see = mix(0.5, 0.84, smoothstep(0.0, 60.0, out_));     // the deeper the water, the bluer and less see-through
-        float alpha = max(mix(see, 0.96, fresnel), foam);
+        float see = mix(0.2, 0.74, smoothstep(0.0, 55.0, out_));     // the deeper the water, the bluer and less see-through
+        float alpha = max(max(mix(see, 0.95, fresnel), foam), rip * 0.5);
         gl_FragColor = vec4(col, alpha);
       }`,
   };
@@ -184,7 +227,20 @@ export function createSea(scene, shoreX, fog, sunDirection) {
   // The water.
   // It is a mirror: each frame it draws a small upside-down picture of the things marked for it
   // (the sky, the player, the boats, the pier and the beach), which the water's surface then shows.
-  const water = new Reflector(new THREE.PlaneGeometry(2600, 4200), { shader: seaShader(shoreX, fog, sunDirection), textureWidth: 512, textureHeight: 512, clipBias: 0.03, multisample: 0 });
+  const sheet = new THREE.BufferGeometry();
+  {
+    const marks = [0];
+    for (let step = WATER_CELL; marks[marks.length - 1] < 2900; step *= 1.045) marks.push(marks[marks.length - 1] + step);
+    const line = [...marks.slice(1).reverse().map((m) => -m), ...marks], n = line.length, points = new Float32Array(n * n * 3), faces = [];
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      points[(j * n + i) * 3] = line[i]; points[(j * n + i) * 3 + 1] = line[j];
+      if (i && j) { const a = (j - 1) * n + i - 1, b = a + 1, c = a + n, d = c + 1; faces.push(a, b, c, b, d, c); }
+    }
+    sheet.setAttribute('position', new THREE.BufferAttribute(points, 3));
+    sheet.setIndex(faces);
+    sheet.computeVertexNormals();
+  }
+  const water = new Reflector(sheet, { shader: seaShader(shoreX, fog, sunDirection), textureWidth: 512, textureHeight: 512, clipBias: 0.03, multisample: 0 });
   water.material.uniforms.daylight = daylight;                 // (kept as the shared values, so the water darkens at night with everything else)
   water.material.uniforms.hazeColor.value = fog.color;
   Object.assign(water.material, { transparent: true, depthWrite: false, side: THREE.DoubleSide });
@@ -192,6 +248,10 @@ export function createSea(scene, shoreX, fog, sunDirection) {
   water.renderOrder = 2;                                       // drawn after the jellyfish and anything else see-through that is under it
   water.rotation.x = -Math.PI / 2;
   water.position.set(shoreX + 1300, WATER, 0);
+  water.frustumCulled = false;
+  const flatMap = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+  flatMap.needsUpdate = true;
+  water.material.uniforms.calmMap.value = flatMap;
   group.add(water);
 
   // A promenade wall along the back of the beach, with a gap where the road arrives, and a sign.
@@ -382,10 +442,39 @@ export function createSea(scene, shoreX, fog, sunDirection) {
 }
 
 // Each frame: the waves move, and anything floating bobs on them.
-export function updateSea(seaParts, time) {
-  seaParts.water.material.uniforms.time.value = time;
+// How rough the sea is under each flag (and in a hurricane).
+const ROUGH = { green: 0.05, purple: 0.14, yellow: 0.45, red: 1, storm: 1.3 };
+// Once the islands are made: a map of the sheltered water round them, where the big waves do not reach.
+export function shelterIslands(seaParts) {
+  const n = 192, x0 = 2340, z0 = -1140, w = 1280, h = 1400, raw = new Float32Array(n * n), data = new Uint8Array(n * n * 4);
+  for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
+    const x = x0 + (i + 0.5) / n * w, z = z0 + (j + 0.5) / n * h;
+    if (sea.lands.some((land) => land(x, z) !== undefined)) raw[j * n + i] = 1;
+  }
+  const single = new Uint8Array(n * n);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { // soften the edge, so the waves die away over thirty metres
+    let sum = 0, count = 0;
+    for (let b = -3; b <= 3; b++) for (let a = -3; a <= 3; a++) { const ii = i + a, jj = j + b; if (ii >= 0 && jj >= 0 && ii < n && jj < n) { sum += raw[jj * n + ii]; count++; } }
+    const value = i === 0 || j === 0 || i === n - 1 || j === n - 1 ? 0 : Math.round(Math.min(1, sum / count * 1.6) * 255);
+    single[j * n + i] = value;
+    data[(j * n + i) * 4] = value; data[(j * n + i) * 4 + 3] = 255;
+  }
+  const map = new THREE.DataTexture(data, n, n);
+  map.magFilter = map.minFilter = THREE.LinearFilter;
+  map.needsUpdate = true;
+  sea.calm = { data: single, n, x0, z0, w, h };
+  seaParts.water.material.uniforms.calmMap.value = map;
+  seaParts.water.material.uniforms.calmBox.value.set(x0, z0, 1 / w, 1 / h);
+}
+export function updateSea(seaParts, time, dt = 0.016, viewer = null, flag = 'green') {
+  const uniforms = seaParts.water.material.uniforms;
+  uniforms.time.value = sea.time = time;
+  sea.rough += ((ROUGH[flag] ?? 0.05) - sea.rough) * Math.min(1, dt * 0.25); // the sea gets up, and goes down, slowly
+  if (seaParts.roughNow !== undefined) sea.rough = seaParts.roughNow;         // (set at once, for a test)
+  uniforms.rough.value = sea.rough;
+  if (viewer) seaParts.water.position.set(Math.round(viewer.x / WATER_CELL) * WATER_CELL, WATER, Math.round(viewer.z / WATER_CELL) * WATER_CELL); // the fine part of the water's surface stays under the camera
   for (const float of seaParts.floats) {
-    float.object.position.y = float.height + Math.sin(time * 1.2 + float.phase) * 0.12;
+    float.object.position.y = float.height + swellAt(float.object.position.x, float.object.position.z) + Math.sin(time * 1.2 + float.phase) * 0.12;
     float.object.rotation.z = Math.sin(time * 0.9 + float.phase) * float.lean;
   }
 }
@@ -508,11 +597,11 @@ export function updateJetSkis(seaParts, time, dt, ridden, input) {
     }
 
     // Bobbing, leaning into turns, and the bow lifting at speed.
-    position.y = WATER + Math.sin(time * 1.8 + ski.phase) * 0.04 + Math.min(ski.speed, 25) * 0.004;
+    position.y = WATER + swellAt(position.x, position.z) + Math.sin(time * 1.8 + ski.phase) * 0.04 + Math.min(ski.speed, 25) * 0.004;
     ski.group.rotation.y = ski.heading;
     ski.group.rotation.x = -Math.min(Math.max(ski.speed, 0), 22) * 0.008 + Math.sin(time * 1.4 + ski.phase) * 0.02;
     ski.group.rotation.z = -ski.steer * Math.min(ski.speed, 20) * 0.022 + Math.sin(time * 1.1 + ski.phase) * 0.03;
-    ski.wake.position.set(position.x, WATER + 0.03, position.z);
+    ski.wake.position.set(position.x, position.y + 0.03, position.z);
     ski.wake.rotation.y = ski.heading;
     ski.wake.material.opacity = THREE.MathUtils.clamp((ski.speed - 1.5) / 14, 0, 0.85);
     if (ski.engine) ski.engine.tone.frequency.setTargetAtTime(95 + Math.abs(ski.speed) * 7, ski.engine.context.currentTime, 0.08); // a higher whine than the truck
@@ -825,7 +914,7 @@ export function updateFishingBoat(seaParts, time, dt, ridden, input) {
   }
 
   // Rolling on the swell, heeling a little in turns.
-  position.y = Math.sin(time * 1.1) * 0.06;
+  position.y = swellAt(position.x, position.z) * 0.6 + Math.sin(time * 1.1) * 0.06; // (a big boat rides over the waves more than up and down them)
   f.group.rotation.set(Math.sin(time * 0.9) * 0.015 - Math.max(f.speed, 0) * 0.002, f.heading, Math.sin(time * 1.3) * 0.025 - f.steer * f.speed * 0.006, 'YXZ');
   f.wake.position.set(position.x, WATER + 0.03, position.z);
   f.wake.rotation.y = f.heading;
