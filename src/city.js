@@ -224,11 +224,11 @@ function furnishLobby(tower, spec, solid) {
   const back = -d / 2 + 0.4; // the inside face of the back wall
 
   if (kind === 'club') {
-    // Nightclub: a lit dance floor, a mirror ball, a DJ booth, and a long bar with stools and bottles.
-    const colours = [0xff3fd0, 0x3fe0ff, 0xffe14f, 0x7a4fff, 0x3fff9a, 0xff6a3f];
-    for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) {
-      put(new THREE.MeshBasicMaterial({ color: colours[(i * 5 + j * 3) % 6] }), 0.95, 0.03, 0.95, -2.5 + i, 0.04, -d / 5 - 2.5 + j);
-    }
+    // Nightclub: a mirror ball, a DJ booth, a great stack of speakers, and a long bar with stools and bottles.
+    const colours = [0x3f7fff, 0x3fe0ff, 0xffe14f, 0x7a4fff, 0x3fff9a, 0xff6a3f]; // (no pink)
+    thing(dark, 1.7, 3.4, 1.1, w / 2 - 2.2, back + 0.95);                         // the big speaker: taller than a man
+    for (const [cy, r] of [[0.75, 0.62], [1.95, 0.5], [2.9, 0.26]]) { round(steel, r, 0.06, w / 2 - 2.2, cy, back + 1.52).rotation.x = Math.PI / 2; round(dark, r * 0.78, 0.07, w / 2 - 2.2, cy, back + 1.53).rotation.x = Math.PI / 2; }
+    put(neon, 1.7, 0.05, 0.04, w / 2 - 2.2, 3.42, back + 1.5);
     const ball = new THREE.Mesh(new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.15, flatShading: true, emissive: 0x888888 }));
     ball.position.set(0, LOBBY - 1.0, -d / 5);
     tower.add(ball);
@@ -381,6 +381,29 @@ function furnishLobby(tower, spec, solid) {
   }
 }
 
+// Spray paint: things people have written on walls, in fat sprayed letters with an outline and a few runs of paint.
+const SPRAYED = ['VIVA MIAMI', 'SHARKS WUZ HERE', 'GATORS 4 EVER', 'STAY WILD', 'TOO HOT', 'NO RULES', 'DREAM BIG', 'SUN SEA TROUBLE', 'BEACH BUMS', 'FREE THE PELICAN', 'LUCKY 7', 'MIAMI NEVER SLEEPS'];
+const SPRAY_INKS = ['#ff2fa8', '#22e0e8', '#ffe01a', '#ff6a1a', '#8a4fff', '#3fe05a', '#ffffff'];
+let sprayed = 0;
+function sprayPaint(words) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 192;
+  const ink = canvas.getContext('2d'), colour = SPRAY_INKS[sprayed % SPRAY_INKS.length], edge = SPRAY_INKS[(sprayed + 3) % SPRAY_INKS.length];
+  ink.translate(256, 92); ink.rotate((sprayed % 3 - 1) * 0.05);
+  ink.textAlign = 'center'; ink.textBaseline = 'middle'; ink.lineJoin = 'round';
+  let size = 96;
+  do { size -= 4; ink.font = `italic 900 ${size}px Impact, 'Arial Black', sans-serif`; } while (ink.measureText(words).width > 470);
+  ink.shadowColor = colour; ink.shadowBlur = 14;                                  // the soft haze of paint round the letters
+  ink.lineWidth = size * 0.16; ink.strokeStyle = edge === colour ? '#16181c' : edge; ink.strokeText(words, 0, 0);
+  ink.shadowBlur = 0;
+  ink.lineWidth = size * 0.05; ink.strokeStyle = '#16181c'; ink.strokeText(words, 0, 0);
+  ink.fillStyle = colour; ink.fillText(words, 0, 0);
+  ink.fillStyle = colour; ink.globalAlpha = 0.85;                                 // runs, where it went on too thick
+  for (let run = 0; run < 5; run++) { const x = (Math.random() - 0.5) * 380; ink.fillRect(x, size * 0.3, 3 + Math.random() * 3, 14 + Math.random() * 40); }
+  const picture = new THREE.CanvasTexture(canvas);
+  picture.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: picture, transparent: true, roughness: 1, depthWrite: false });
+}
 function build(scene, kit, spec, doors) {
   const far = spec.side === 'far', sign = far ? -1 : 1;
   const { x, w, d } = spec;
@@ -403,6 +426,14 @@ function build(scene, kit, spec, doors) {
   block(tower, wall, w, LOBBY, 0.3, 0, LOBBY / 2, -d / 2 + 0.15);
   block(tower, wall, 0.3, LOBBY, d, -w / 2 + 0.15, LOBBY / 2, 0);
   block(tower, wall, 0.3, LOBBY, d, w / 2 - 0.15, LOBBY / 2, 0);
+  if (spec.kind !== 'hospital' && spec.kind !== 'bank' && sprayed < SPRAYED.length) { // somebody has been at the side wall with a spray can
+    const side = sprayed % 2 ? 1 : -1, tag = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 1.95), sprayPaint(SPRAYED[sprayed]));
+    tag.position.set(side * (w / 2 + 0.03), 1.75, (sprayed % 3 - 1) * 2.5);
+    tag.rotation.y = side * Math.PI / 2;
+    tag.renderOrder = 1;
+    tower.add(tag);
+    sprayed++;
+  }
   const frontZ = d / 2 - 0.15, glassHeight = LOBBY - 1.2, sideWidth = w / 2 - 1.7;
   for (const side of [-1, 1]) {
     const cx = side * (1.7 + sideWidth / 2);
@@ -824,13 +855,13 @@ export function createCity(scene, startX) {
     // Far side of the street.
     { side: 'far', x: X(0), w: 30, d: 18, style: 'deco', kind: 'hotel', wall: 0xf4a6b8, accent: 0x8fe0cf, glass: '#2d4a55', neon: 0xff4f9a, name: 'THE FLAMINGO',
       tiers: [{ floors: 5, inset: 0 }], ledges: true, fin: 'FLAMINGO', steps: true },
-    { side: 'far', x: X(1), w: 24, d: 24, style: 'glass', kind: 'office', wall: 0x2f6f86, accent: 0xd9eef0, glass: '#3fa7b5', neon: 0x5fe8ff, name: 'BAYFRONT ONE',
+    { side: 'far', x: X(1), w: 24, d: 24, style: 'glass', kind: 'office', wall: 0x1fb0a8, accent: 0xf4fbfb, glass: '#4fc8c0', neon: 0x5fe8ff, name: 'BAYFRONT ONE',
       tiers: [{ floors: 18, inset: 0 }, { floors: 8, inset: 3 }], spire: 14 },
     { side: 'far', x: X(2), w: 24, d: 17, style: 'deco', kind: 'hotel', wall: 0xf7dc7a, accent: 0x38b6c4, glass: '#2d4a55', neon: 0x38e0f0, name: 'HOTEL TROPIC',
       tiers: [{ floors: 5, inset: 0 }, { floors: 2, inset: 2.5 }], ledges: true, fin: 'TROPIC', steps: true },
     { side: 'far', x: X(3), w: 34, d: 17, style: 'condo', kind: 'condo', wall: 0xf7c9a8, accent: 0xf2f0ea, glass: '#3a5f6e', neon: 0xff8a5a, name: 'CORAL SANDS',
       tiers: [{ floors: 14, inset: 0 }], balconies: 0xff9a8a, penthouse: true, roofSign: 'CORAL SANDS' },
-    { side: 'far', x: X(4), w: 28, d: 22, style: 'glass', kind: 'bank', wall: 0x1c2f52, accent: 0xc9ccd0, glass: '#27477a', neon: 0xffd23a, name: 'MIAMI BANK',
+    { side: 'far', x: X(4), w: 28, d: 22, style: 'glass', kind: 'bank', wall: 0x1688c8, accent: 0xf4f6f6, glass: '#2f6fb0', neon: 0xffd23a, name: 'MIAMI BANK',
       tiers: [{ floors: 22, inset: 0 }], helipad: true, roofSign: 'MIAMI BANK' },
     // Ten more towers, on the way in from Palm Ave. Far side first.
     { side: 'far', x: X(-1), w: 28, d: 18, style: 'deco', kind: 'hotel', wall: 0xf7b89a, accent: 0xfff2d6, glass: '#2d4a55', neon: 0xff8a3a, name: 'THE PELICAN',
@@ -841,28 +872,28 @@ export function createCity(scene, startX) {
       tiers: [{ floors: 10, inset: 0 }], helipad: true, roofSign: 'MIAMI GENERAL' },
     { side: 'far', x: X(-4), w: 26, d: 18, style: 'condo', kind: 'condo', wall: 0xdfeef4, accent: 0x4a9ad0, glass: '#35596b', neon: 0x4ab8ff, name: 'SEABREEZE CONDOS',
       tiers: [{ floors: 20, inset: 0 }], balconies: 0x8fd0f0, penthouse: true },
-    { side: 'far', x: X(-5), w: 26, d: 26, style: 'glass', kind: 'office', wall: 0x24465a, accent: 0xe6eef0, glass: '#4f8fa8', neon: 0xdfeaff, name: 'HORIZON TOWER',
+    { side: 'far', x: X(-5), w: 26, d: 26, style: 'glass', kind: 'office', wall: 0x18a8b8, accent: 0xfff2d6, glass: '#5fc0d0', neon: 0xdfeaff, name: 'HORIZON TOWER',
       tiers: [{ floors: 26, inset: 0 }, { floors: 10, inset: 3 }, { floors: 5, inset: 6 }], spire: 18 },
     // ...and the near side.
     { side: 'near', x: X(-1), w: 28, d: 18, style: 'deco', kind: 'hotel', wall: 0xf2d6a0, accent: 0xe0734a, glass: '#2d4a55', neon: 0xff6a3a, name: 'CORAL REEF HOTEL',
       tiers: [{ floors: 5, inset: 0 }], ledges: true, corner: true, roofSign: 'CORAL REEF' },
-    { side: 'near', x: X(-2), w: 26, d: 22, style: 'glass', kind: 'bank', wall: 0x2a2f3a, accent: 0xc9a24a, glass: '#4a5568', neon: 0xffc23a, name: 'SUNSHINE TRUST',
+    { side: 'near', x: X(-2), w: 26, d: 22, style: 'glass', kind: 'bank', wall: 0xff9a4a, accent: 0xfff2d6, glass: '#7a5a48', neon: 0xffc23a, name: 'SUNSHINE TRUST',
       tiers: [{ floors: 18, inset: 0 }], helipad: true, roofSign: 'SUNSHINE TRUST' },
-    { side: 'near', x: X(-3), w: 26, d: 18, style: 'deco', kind: 'club', wall: 0x4a2f6a, accent: 0xf2a23a, glass: '#221a33', neon: 0xff8a1e, name: 'THE ELECTRIC',
+    { side: 'near', x: X(-3), w: 26, d: 18, style: 'deco', kind: 'club', wall: 0x8a3fd0, accent: 0xffc23a, glass: '#2a1a4a', neon: 0xff8a1e, name: 'THE ELECTRIC',
       tiers: [{ floors: 5, inset: 0 }], ledges: true, fin: 'ELECTRIC', steps: true },
-    { side: 'near', x: X(-4), w: 32, d: 22, style: 'condo', kind: 'condo', wall: 0xf2e6cf, accent: 0xb08a5a, glass: '#3f5560', neon: 0xffd9a0, name: 'MARINA HEIGHTS',
+    { side: 'near', x: X(-4), w: 32, d: 22, style: 'condo', kind: 'condo', wall: 0xffc8a0, accent: 0x2fb3a8, glass: '#3f5560', neon: 0xffd9a0, name: 'MARINA HEIGHTS',
       tiers: [{ floors: 12, inset: 0 }, { floors: 6, inset: 4 }], balconies: 0xe0c9a0, steps: true },
-    { side: 'near', x: X(-5), w: 24, d: 24, style: 'glass', kind: 'office', wall: 0x5a3a2a, accent: 0xf2c9a0, glass: '#b07a4a', neon: 0xff9a4a, name: 'GATEWAY PLAZA',
+    { side: 'near', x: X(-5), w: 24, d: 24, style: 'glass', kind: 'office', wall: 0xf0603a, accent: 0xffe0b0, glass: '#c98a5a', neon: 0xff9a4a, name: 'GATEWAY PLAZA',
       tiers: [{ floors: 24, inset: 0 }], crown: true },
     // Near side.
     { side: 'near', x: X(0), w: 30, d: 18, style: 'deco', kind: 'hotel', wall: 0xa8e6cf, accent: 0xf7e08a, glass: '#2d4a55', neon: 0xffe14f, name: 'OCEAN BREEZE HOTEL',
       tiers: [{ floors: 4, inset: 0 }], ledges: true, corner: true, roofSign: 'OCEAN BREEZE' },
     { side: 'near', x: X(1), w: 26, d: 19, style: 'condo', kind: 'condo', wall: 0xf6f4ee, accent: 0x49c5d6, glass: '#35596b', neon: 0x49e5ff, name: 'AQUA TOWER', home: true,
       tiers: [{ floors: 18, inset: 0 }], balconies: 0x7fe0f0, penthouse: true },
-    { side: 'near', x: X(2), w: 22, d: 22, style: 'glass', kind: 'office', wall: 0x7a4a52, accent: 0xf2c9a0, glass: '#b5746a', neon: 0xff7ad0, name: 'SUNSET PLAZA',
+    { side: 'near', x: X(2), w: 22, d: 22, style: 'glass', kind: 'office', wall: 0xff8a4a, accent: 0xffe0c8, glass: '#c98a6a', neon: 0xff7ad0, name: 'SUNSET PLAZA',
       tiers: [{ floors: 20, inset: 0 }, { floors: 12, inset: 2.5 }], crown: true },
-    { side: 'near', x: X(3), w: 26, d: 17, style: 'deco', kind: 'club', wall: 0xc9b4f0, accent: 0xff8ac4, glass: '#2d2a4a', neon: 0xff3fd0, name: 'CLUB NEON',
-      tiers: [{ floors: 6, inset: 0 }], ledges: true, fin: 'NEON', corner: true },
+    { side: 'near', x: X(3), w: 26, d: 17, style: 'deco', kind: 'club', wall: 0x17141f, accent: 0xd9a83a, glass: '#1f2f5a', neon: 0x3fa8ff, name: 'MIRAGE',
+      tiers: [{ floors: 6, inset: 0 }], ledges: true, fin: 'MIRAGE', corner: true },
     { side: 'near', x: X(4), w: 32, d: 22, style: 'condo', kind: 'hotel', wall: 0xfdfbf5, accent: 0x2fb3a8, glass: '#2f5560', neon: 0x3ff0d8, name: 'MIRAMAR SUITES',
       tiers: [{ floors: 4, inset: 0 }, { floors: 3, inset: 3 }, { floors: 3, inset: 6 }], ledges: true, steps: true, roofSign: 'MIRAMAR' },
   ];

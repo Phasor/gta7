@@ -85,6 +85,10 @@ export function createSky(sunDirection) {
         vec3 col = mix(horizon, mid, smoothstep(0.0, 0.18, h));
         col = mix(col, top, smoothstep(0.08, 0.9, h));
 
+        // At sunset the whole sky takes fire: gold along the horizon, hot pink above it, deep violet overhead.
+        vec3 fire = mix(vec3(1.0, 0.6, 0.2), vec3(0.98, 0.36, 0.52), smoothstep(0.0, 0.3, h));
+        fire = mix(fire, vec3(0.24, 0.13, 0.44), smoothstep(0.22, 0.85, h));
+        col = mix(col, fire, dusk * 0.82);
         // Sunrise and sunset: the sky burns orange low down on the sun's side, and blushes pink opposite it.
         vec3 flatWay = normalize(vec3(d.x, 0.0, d.z) + vec3(1e-5)), sunWay = normalize(vec3(sunTrue.x, 0.0, sunTrue.z) + vec3(1e-5));
         float toward = dot(flatWay, sunWay) * 0.5 + 0.5;
@@ -95,7 +99,7 @@ export function createSky(sunDirection) {
         // The sun: a sharp bright disc in a wide glow, redder and bigger-looking when it is low.
         float s = max(dot(d, sunDir), 0.0);
         vec3 sunTint = mix(glow, vec3(1.0, 0.55, 0.22), dusk * 0.8);
-        vec3 sunLook = sunTint * (smoothstep(0.99962, 0.99985, s) * 5.0 + pow(s, 900.0) * 1.2 + pow(s, 48.0) * (0.3 + 0.5 * dusk) + pow(s, 7.0) * 0.14);
+        vec3 sunLook = sunTint * (smoothstep(mix(0.99962, 0.9989, dusk), mix(0.99985, 0.9994, dusk), s) * 5.0 + pow(s, 900.0) * 1.2 + pow(s, 48.0) * (0.3 + 0.5 * dusk) + pow(s, 7.0) * 0.14);
         // The moon: a pale disc with grey seas on it, and a faint halo.
         vec3 side = normalize(cross(sunDir, vec3(0.0, 1.0, 0.001))), upWay = cross(side, sunDir);
         vec2 face = vec2(dot(d, side), dot(d, upWay)) / 0.036;
@@ -119,8 +123,8 @@ export function createSky(sunDirection) {
         float edge = mix(0.74, 0.4, clamp(cover + overcast, 0.0, 1.0));
         float c = smoothstep(edge, edge + 0.22, density);
         float lit = clamp((density - fbm(uv + normalize(sunDir.xz + vec2(1e-4)) * 0.09) - overcast * 0.35) * 3.5 + 0.55, 0.0, 1.0);
-        vec3 bright = mix(vec3(1.0, 0.98, 0.94), vec3(1.0, 0.64, 0.38), dusk);
-        vec3 shade = mix(vec3(0.6, 0.67, 0.78), vec3(0.4, 0.33, 0.46), dusk);
+        vec3 bright = mix(vec3(1.0, 0.98, 0.94), vec3(1.0, 0.56, 0.4), dusk);
+        vec3 shade = mix(vec3(0.6, 0.67, 0.78), vec3(0.52, 0.24, 0.5), dusk);                    // (clouds: flame on the sunny side, purple in the shade)
         vec3 cloud = mix(shade, bright, lit);
         cloud += sunTint * pow(s, 10.0) * 0.45 * (1.0 - moon);                    // a silver lining near the sun
         cloud = mix(cloud, vec3(0.33, 0.35, 0.39), overcast * 0.85);
@@ -157,11 +161,11 @@ const VintageShader = {
       vec3 c = texture2D(tDiffuse, vUv).rgb;
       float luma = dot(c, vec3(0.299, 0.587, 0.114));
 
-      c = mix(vec3(luma), c, 0.84);                       // slightly faded colour
-      vec3 coolShadows = vec3(0.90, 1.00, 1.07);          // teal in the shadows
-      vec3 warmHighlights = vec3(1.09, 1.03, 0.88);       // gold in the highlights
+      c = mix(vec3(luma), c, 1.22);                       // rich, saturated colour
+      vec3 coolShadows = vec3(0.86, 1.00, 1.10);          // teal in the shadows
+      vec3 warmHighlights = vec3(1.10, 1.02, 0.90);       // warm pink-gold in the highlights
       c *= mix(coolShadows, warmHighlights, smoothstep(0.0, 0.9, luma));
-      c = c * 0.93 + 0.05;                                // lifted, milky blacks
+      c = c * 0.98 + 0.02;                                // clean, bright, only a touch of haze
 
       vec2 d = vUv - 0.5;
       c *= 1.0 - dot(d, d) * 0.6;                         // darkened corners

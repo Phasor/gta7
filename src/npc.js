@@ -560,10 +560,11 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       heading = Math.atan2(dx, dz);
       if (distance < 1.4 && police.canCatch) police.onArrest(cop);
       else if (distance > 1.1) {
-        const stride = Math.min(OFFICER_RUN * dt, distance - 1.0);
+        const stride = Math.min(OFFICER_RUN * dt, distance - 1.0), wasX = position.x, wasZ = position.z;
         position.x += dx / distance * stride;
         position.z += dz / distance * stride;
         pace = 2;
+        if (waterDepthAt(position) > 0.35) { position.x = wasX; position.z = wasZ; pace = 0; } // an officer does not walk out over the water: he stops at its edge
       }
     } else {
       const dx = cop.post.x - position.x, dz = cop.post.z - position.z, distance = Math.hypot(dx, dz);
@@ -679,6 +680,19 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       turnBoneBy(cashier.cb.foreR, swing.setFromAxisAngle(side, -1.75 * cashier.drink));
       turnBoneBy(cashier.cb.head, swing.setFromAxisAngle(side, -0.25 * cashier.drink));
     }
+    if (cashier.spot?.dancer && !held && !scared) { // dancing: bouncing on the beat, turning this way and that, arms going
+      const beat = performance.now() * 0.001 * Math.PI * 2 * (122 / 60) + cashier.home.x * 2.3, style = Math.floor(Math.abs(cashier.home.x * 7)) % 3;
+      cashier.group.position.y = cashier.home.y + Math.abs(Math.sin(beat / 2)) * 0.07;
+      cashier.group.rotation.y = cashier.facing + Math.sin(beat / 4) * 0.7;
+      const front = axis.set(0, 0, 1).applyQuaternion(cashier.group.quaternion);
+      turnBoneBy(cashier.cb.spine, swing.setFromAxisAngle(front, Math.sin(beat / 2) * 0.16));
+      turnBoneBy(cashier.cb.head, swing.setFromAxisAngle(front, -Math.sin(beat / 2) * 0.12));
+      const up = style === 0 ? 1.5 + Math.sin(beat) * 0.35 : style === 1 ? 0.7 + Math.sin(beat / 2) * 0.6 : 0.45 + Math.abs(Math.sin(beat / 2)) * 0.5; // hands in the air, waving side to side, or pumping at the waist
+      turnBoneBy(cashier.cb.armL, swing.setFromAxisAngle(front, up));
+      turnBoneBy(cashier.cb.armR, swing.setFromAxisAngle(front, -(style === 1 ? 0.7 - Math.sin(beat / 2) * 0.6 : up)));
+      turnBoneBy(cashier.cb.foreL, swing.setFromAxisAngle(front, 0.7 + Math.sin(beat) * 0.4));
+      turnBoneBy(cashier.cb.foreR, swing.setFromAxisAngle(front, -0.7 - Math.sin(beat + 1) * 0.4));
+    }
     if (cashier.handsUp > 0.01) {
       const front = axis.set(0, 0, 1).applyQuaternion(cashier.group.quaternion), h = cashier.handsUp;
       turnBoneBy(cashier.cb.armL, swing.setFromAxisAngle(front, 1.9 * h));
@@ -718,7 +732,12 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
         Object.assign(npc, { deathPose: null, state: 'idle', timer: 0.4, fall: 0, getUp: false });
         continue;
       }
-      const tipped = npc.fall * npc.fall; // slow at first, then faster, like a real fall
+      // Down, but not giving up: a moment after hitting the floor they push themselves half-way up, and sink
+      // back. (Those who were only knocked over try twice, and then make it.)
+      npc.down = npc.fall >= 1 ? (npc.down || 0) + dt : 0;
+      const tries = npc.getUp ? [1.0, 2.6] : [1.2], heave = tries.reduce((most, at) => Math.max(most, npc.down > at && npc.down < at + 1.3 ? Math.sin((npc.down - at) / 1.3 * Math.PI) : 0), 0);
+      const lying = Math.max(0, npc.fall - 0.24 * heave);
+      const tipped = lying * lying; // slow at first, then faster, like a real fall
       npc.tilt.rotation[npc.fallWay[0]] = npc.fallWay[1] * Math.PI / 2 * tipped;
       npc.tilt.position.y = 0.12 * tipped;
       for (const { bone, from, to: limp } of npc.deathPose) bone.quaternion.slerpQuaternions(from, limp, tipped);
@@ -1109,7 +1128,7 @@ const PLACES = [
   [['casino', 'gambl', 'slot', 'roulette'], 'Lucky Palm Casino, on the main road. Don\'t bet the rent.'],
   [['gun', 'weapon', 'knife', 'shoot'], 'Big Al\'s Guns, back on Palm Ave across from the gas station.'],
   [['bank', 'atm', 'cash machine'], 'There\'s a cash machine outside Aqua Tower, and one by the casino.'],
-  [['box', 'fight', 'ring', 'champ'], 'Fight Club is next to Club Neon. Nobody beats Iron Vic.'],
+  [['box', 'fight', 'ring', 'champ'], 'Fight Club is next to Mirage. Nobody beats Iron Vic.'],
   [['fish', 'boat', 'sea', 'beach', 'pier', 'jet ski'], 'Keep going past the towers till you hit the beach. Boats are on the pier.'],
   [['lake', 'gator', 'alligator', 'swim'], 'The lake is out past Palm Ave. I would not swim in it.'],
   [['gym', 'train', 'weights', 'muscle'], 'Iron Gator Gym, on Palm Ave. Do you even lift?'],

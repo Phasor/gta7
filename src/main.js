@@ -17,7 +17,7 @@ import { createRadios, updateRadio, nextStation, stationName, radioState } from 
 import { createSea, updateSea, shelterIslands, updateJetSkis, jetSkiNear, seaLanding, fishingBoatNear, castOff, leaveFishingBoat, updateFishingBoat, climbAboardSpot, onBoat } from './sea.js';
 import { createTurfs, updateTurfs } from './gangs.js';
 import { makeFish, rollCatch, createFishStall, SHOW_LENGTH } from './fishing.js';
-import { createPoliceStation, updatePoliceStation } from './policestation.js';
+import { createPoliceStation, updatePoliceStation, makePatrolCar } from './policestation.js';
 import { createMiamiPD } from './miamipd.js';
 import { createBoxingRing, FIGHTERS } from './boxing.js';
 import { createGym, updateGym, stationNear, TRAINING } from './gym.js';
@@ -35,7 +35,7 @@ import { createCuba } from './cuba.js';
 import { createFootball, updateFootball } from './football.js';
 import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
-import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind, sea as seaNow, swellAt } from './world.js';
+import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind, sea as seaNow, swellAt, pushOut } from './world.js';
 import { createGun, updateGun, fireGun, createDisplayGun, setWeapon, emitSmoke, emitBloodMist } from './gun.js';
 import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug, arrestNpc, scareNpc } from './npc.js';
 
@@ -267,6 +267,22 @@ const BEERS = [
   { key: 'beer', name: 'Six-pack', price: 15, amount: 6, blurb: 'Six bottles' },
   { key: 'beer', name: 'Crate of beer', price: 50, amount: 24, blurb: '24 bottles. Enough for a party' },
 ];
+// Mirage, the nightclub: where its bar, its people and its music are.
+const MIRAGE = {
+  x: 806, z: -22.5,
+  till: { x: 795.9, z: -22.5 },                                                          // the customer's side of the bar
+  barman: { x: 793.75, z: -22.5, facing: Math.PI / 2, special: true, name: 'Dex the barman', dye: 'baron', say: 'Press E. Beer, rum or a martini?' },
+  people: [
+    { x: 803.6, z: -26.6, facing: 0.4, name: 'Tasha', woman: true, dancer: true },
+    { x: 805.3, z: -24.8, facing: 2.6, name: 'Rico', dancer: true, skin: 'tan' },
+    { x: 807.0, z: -27.2, facing: -0.6, name: 'Jade', woman: true, dancer: true, skin: 'dark' },
+    { x: 808.6, z: -25.2, facing: 3.6, name: 'Marlon', dancer: true, skin: 'dark' },
+    { x: 805.9, z: -28.6, facing: 0, name: 'Coco', woman: true, dancer: true, skin: 'tan' },
+    { x: 804.2, z: -22.6, facing: 1.6, name: 'Vince', dancer: true },
+    { x: 795.7, z: -25.6, facing: -Math.PI / 2, name: 'Lola', woman: true, drinker: true },
+    { x: 795.7, z: -19.4, facing: -Math.PI / 2 - 0.3, name: 'Big Ron', drinker: true, skin: 'dark' },
+  ],
+};
 const TILLS = { mart: { title: "Sunny's Mart", greeting: 'Anything else?', items: MART }, beer: { title: 'Cold Ones Beer Shop', greeting: 'What are you drinking?', items: BEERS } };
 let till = TILLS.mart; // the shop whose counter he is at
 const bag = Object.assign({ lighter: 0, cigarettes: 0, beer: 0, boom: 0, snacks: 0, spray: 0, crate: 0 }, saved.bag);
@@ -533,7 +549,7 @@ function eat() {
   showBag(); persist();
 }
 // In front of the cashier in Sunny's Mart, or the one in the beer shop: says which.
-const atMartCounter = () => (near(22.7, -22.2, 1.7) ? 'mart' : near(beerShop.userData.counter.x, beerShop.userData.counter.z, 1.6) ? 'beer' : islandTill());
+const atMartCounter = () => (near(22.7, -22.2, 1.7) ? 'mart' : near(MIRAGE.till.x, MIRAGE.till.z, 1.7) && player.group.position.y < 2 ? 'mirage' : near(beerShop.userData.counter.x, beerShop.userData.counter.z, 1.6) ? 'beer' : islandTill());
 
 // --- The gym and training -----------------------------------------------------------
 // Iron Gator Gym is on the near side of the road, just past the petrol station.
@@ -634,8 +650,8 @@ const SKY = {
   horizon: [new THREE.Color(0x141c33), new THREE.Color(PALETTE.skyHorizon)],
   glow: [new THREE.Color(0xcfd8ff), new THREE.Color(PALETTE.sunGlow)],
   light: [new THREE.Color(0x8fa8d8), new THREE.Color(PALETTE.sunLight)],
-  dusk: new THREE.Color(0xf29a58), duskLight: new THREE.Color(0xff8a45), noon: new THREE.Color(0xfff2dc),
-  shade: [new THREE.Color(0x7388c0), new THREE.Color(PALETTE.shade)], shadeDusk: new THREE.Color(0xd8a4a8),   // the light from the sky: deep blue at night, rosy at sunset
+  dusk: new THREE.Color(0xf29a58), duskLight: new THREE.Color(0xff7a52), noon: new THREE.Color(0xfff2dc),
+  shade: [new THREE.Color(0x7388c0), new THREE.Color(PALETTE.shade)], shadeDusk: new THREE.Color(0xe494b4),   // the light from the sky: deep blue at night, rosy at sunset
   bounce: [new THREE.Color(0x4a4a52), new THREE.Color(PALETTE.bounce)],                                        // ...and the light off the ground
 };
 function updateDaylight(dt) {
@@ -715,7 +731,7 @@ const WANTED_TIME = 45, FINE = 100;
 let arrests = saved.arrests ?? 0;
 const jailMinutes = () => Math.min(5, arrests);
 let wanted = 0;  // seconds until the police give up, or 0 if he is not wanted
-let stars = 0;   // how badly: one to five
+let stars = 0;   // how badly: one to six
 let jailed = 0;  // seconds left in the cell
 let arresting = false;
 const wantedEl = overlay('display:none;left:18px;top:54px;font-weight:bold;font-size:18px;color:#fff3e0;background:rgba(160,25,15,0.85);padding:5px 14px;border-radius:8px');
@@ -723,14 +739,16 @@ const wantedEl = overlay('display:none;left:18px;top:54px;font-weight:bold;font-
 let lockUp = policeStation.userData;
 const nearestStation = () => (player.group.position.x > 2300 && player.group.position.z < -500 ? cuba.police : player.group.position.x > 2300 ? airport.police : player.group.position.x > 330 ? miamiPD.userData : policeStation.userData); // Kingston, Miami or Palm Ave
 // level: how serious it is. An ordinary crime is one star, killing somebody two, killing an officer or cracking the vault three.
-// Every further crime while he is already wanted adds a star, up to five.
+// Every further crime while he is already wanted adds a star, up to six. At six, every officer shoots on sight.
 let lastCrimeAt = -99;
 function commitCrime(level = 1) {
   if (jailed > 0 || arresting) return;
   if (wanted <= 0) toast('That is a crime! The police are coming for you.');
   const more = wanted > 0 && gameTime - lastCrimeAt > 2 ? 1 : 0;
   lastCrimeAt = gameTime;
-  stars = Math.min(5, Math.max(stars + more, level));
+  const before = stars;
+  stars = Math.min(6, Math.max(stars + more, level));
+  if (stars === 6 && before < 6) { sfx('error'); toast('SIX STARS. Every officer in the city has orders to shoot you on sight.'); }
   wanted = WANTED_TIME + stars * 15; // the more stars, the longer they keep looking
 }
 // When the police have him in sight they call through the megaphone for him to stop. If he
@@ -757,7 +775,7 @@ function updatePoliceFire(dt) {
   }
   const defiant = moved > 0.8 || gun.equipped || knifeOut || driving || !!boating;
   resist = defiant ? resist + dt : Math.max(0, resist - dt * 2);
-  const patience = stars >= 3 ? 1.5 : 4; // at three stars and up they do not wait long
+  const patience = stars >= 6 ? 0.3 : stars >= 3 ? 1.5 : 4; // at three stars and up they do not wait long; at six they do not wait at all
   if (resist <= 0) resisting = false;
   if (resist < patience) return;
   if (!resisting) {
@@ -770,7 +788,7 @@ function updatePoliceFire(dt) {
   }
   copShot -= dt;
   if (copShot > 0) return;
-  copShot = Math.max(0.35, 1.1 - stars * 0.15); // more stars, faster fire
+  copShot = Math.max(stars >= 6 ? 0.22 : 0.35, 1.1 - stars * 0.15); // more stars, faster fire
   sfx('shot');
   puffSpot.set(cop.group.position.x, cop.group.position.y + 1.4, cop.group.position.z);
   emitSmoke(gun, puffSpot, 0.5);
@@ -826,7 +844,7 @@ function payBail() {
   toast(how);
 }
 function updatePolice(dt) {
-  if (testView.has('wanted') && wanted <= 0 && jailed <= 0 && !arresting && !updatePolice.done) { updatePolice.done = true; commitCrime(); } // ?wanted starts a chase
+  if (testView.has('wanted') && wanted <= 0 && jailed <= 0 && !arresting && !updatePolice.done) { updatePolice.done = true; commitCrime(Number(testView.get('wanted')) || 1); } // ?wanted starts a chase
   if (testView.has('jail') && !updatePolice.done) { updatePolice.done = true; jailed = 999; lockUp = testView.get('jail') === 'kingston' ? airport.police : testView.get('jail') === 'miami' ? miamiPD.userData : policeStation.userData; player.group.position.copy(lockUp.cell); }
   if (wanted > 0) {
     // The search only winds down while no officer is close.
@@ -844,7 +862,7 @@ function updatePolice(dt) {
     }
   }
   wantedEl.style.display = wanted > 0 || jailed > 0 ? 'block' : 'none';
-  wantedEl.innerHTML = jailed > 0 ? `IN THE CELLS · released in ${Math.floor(Math.ceil(jailed) / 60)}:${String(Math.ceil(jailed) % 60).padStart(2, '0')}  ·  press E to pay G$ ${BAIL} bail` : `<span style="color:#ffd75a;letter-spacing:2px">${'★'.repeat(stars)}</span><span style="opacity:0.35;letter-spacing:2px">${'★'.repeat(5 - stars)}</span> &nbsp;${resisting ? 'RESISTING ARREST' : 'WANTED'}`;
+  wantedEl.innerHTML = jailed > 0 ? `IN THE CELLS · released in ${Math.floor(Math.ceil(jailed) / 60)}:${String(Math.ceil(jailed) % 60).padStart(2, '0')}  ·  press E to pay G$ ${BAIL} bail` : `<span style="color:#ffd75a;letter-spacing:2px">${'★'.repeat(stars)}</span><span style="opacity:0.35;letter-spacing:2px">${'★'.repeat(6 - stars)}</span> &nbsp;${resisting ? 'RESISTING ARREST' : 'WANTED'}`;
 }
 // --- Health -------------------------------------------------------------------------------
 // Getting shot costs health. It comes back slowly if he stays out of trouble. At zero
@@ -972,8 +990,22 @@ function stainGround(x, y, z, size) {
   spot.visible = true;
 }
 const mistSpot = new THREE.Vector3();
+// Somebody who has taken five blows or more bleeds properly: a spray, and a pool spreading on the ground.
+let blowsOnMe = 0;
+function bloody(target) {
+  target.blows = (gameTime - (target.blowAt ?? -99) > 60 ? 0 : target.blows || 0) + 1; // (a minute without being hit and the count starts again)
+  target.blowAt = gameTime;
+  if (target.blows < 5) return;
+  const at = target.group.position;
+  emitBloodMist(gun, mistSpot.set(at.x, at.y + 1.3, at.z));
+  for (let i = 0; i < 3; i++) stainGround(at.x + (Math.random() - 0.5) * 0.9, at.y, at.z + (Math.random() - 0.5) * 0.9, 0.22 + Math.random() * 0.3 + Math.min(0.3, (target.blows - 5) * 0.05));
+}
 function bleed() {
   const at = player.group.position;
+  if (++blowsOnMe >= 5) { // he has taken five: now it really shows
+    emitBloodMist(gun, mistSpot.set(at.x, at.y + 1.45, at.z));
+    for (let i = 0; i < 3; i++) stainGround(at.x + (Math.random() - 0.5) * 0.9, at.y, at.z + (Math.random() - 0.5) * 0.9, 0.22 + Math.random() * 0.3);
+  }
   addWound();
   emitBloodMist(gun, mistSpot.set(at.x, at.y + 1.25, at.z));
   for (let i = 0; i < 2; i++) stainGround(at.x + (Math.random() - 0.5) * 0.7, at.y, at.z + (Math.random() - 0.5) * 0.7, 0.12 + Math.random() * 0.16);
@@ -993,6 +1025,7 @@ function updateBlood(dt) {
     stainGround(at.x + (Math.random() - 0.5) * 0.25, at.y, at.z + (Math.random() - 0.5) * 0.25, 0.05 + Math.random() * 0.05);
   }
   if (health >= 100 && wounds.length) clearWounds();
+  if (health >= 100) blowsOnMe = 0;
 }
 // --- Fishing ------------------------------------------------------------------------------
 // Cast from the stern of the fishing boat while she is tied up, or from the wheel when
@@ -1377,7 +1410,7 @@ function updateStrangle(dt, input) {
   input.chokeAt = chokeAt;
 }
 // --- Miami Fight Club -----------------------------------------------------------------------------
-// The open-air ring beside Club Neon. Put a stake on yourself at the bookie's booth, pick a
+// The open-air ring beside Mirage. Put a stake on yourself at the bookie's booth, pick a
 // fighter, and win the bout to be paid out. It is all legal: no police for what happens in the ring.
 const fightClub = createBoxingRing(scene);
 let boxOpen = false, boxStake = 1, bout = null, boxNote = '';
@@ -1555,6 +1588,7 @@ function landBlow(target, damage, shove) {
   const here = player.group.position, facing = player.group.rotation.y;
   const knockedOut = hitNpc(target, here, ringBlow(target, damage * (1 + 0.15 * stats.strength)));
   playStrike('punch');
+  bloody(target);
   if (!knockedOut && shove) { target.group.position.x += Math.sin(facing) * shove; target.group.position.z += Math.cos(facing) * shove; }
   if (knockedOut && !inRing(target)) dropCash(target.group.position, target.gang ? [10, 20, 50][Math.floor(Math.random() * 3)] : undefined);
   if (!target.gang && !inRing(target)) commitCrime();
@@ -1562,7 +1596,7 @@ function landBlow(target, damage, shove) {
 function updateMelee(dt, input) {
   if (ill.leg) { input.sprint = false; input.jump = false; }                                              // a broken leg: no running, no jumping
   if (retch > 0) Object.assign(input, { x: 0, z: 0, sprint: false, jump: false, crouch: true });            // doubled over, being sick
-  if (seaTrouble || trim || raceHold) Object.assign(input, { x: 0, z: 0, sprint: false, jump: false, crouch: false, lockFacing: true }); // in trouble in the sea: he can't swim on
+  if (seaTrouble || trim || raceHold || (boarding && !driving)) Object.assign(input, { x: 0, z: 0, sprint: false, jump: false, crouch: false, lockFacing: true }); // in trouble in the sea: he can't swim on
   if (testView.has('kick')) input.kick = 1; // ?kick holds the leg out, for checking the pose
   if (kickTime > 0) {
     kickTime -= dt;
@@ -1686,7 +1720,7 @@ function updateTalk(dt) {
     setTimeout(() => {
       for (let frame = 0; frame < Number(testView.get('sim')); frame++) step(1 / 30);
       const p = player.group.position;
-      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} football ${football.score.join("-")} ball ${(football.ball.position.x - football.cx).toFixed(1)},${(football.ball.position.z - football.cz).toFixed(1)} reports ${reports.map((one) => one.kind + ":" + one.npc.state + ":" + one.time.toFixed(0)).join(",") || "none"} people ${npcs.filter((one) => !one.away).length} twister ${twister.strength.toFixed(2)} wrecked ${airport.cottages.filter((one) => one.wrecked).length} flood ${floodLevel.toFixed(2)} building ${building ? building.built.toFixed(2) : "no"} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
+      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} pursuit ${pursuit.on ? Math.hypot(pursuit.car.position.x - player.group.position.x, pursuit.car.position.z - player.group.position.z).toFixed(0) + "m" : "no"} boarding ${boarding ? boarding.time.toFixed(1) : "no"} driving ${driving} football ${football.score.join("-")} ball ${(football.ball.position.x - football.cx).toFixed(1)},${(football.ball.position.z - football.cz).toFixed(1)} reports ${reports.map((one) => one.kind + ":" + one.npc.state + ":" + one.time.toFixed(0)).join(",") || "none"} people ${npcs.filter((one) => !one.away).length} twister ${twister.strength.toFixed(2)} wrecked ${airport.cottages.filter((one) => one.wrecked).length} flood ${floodLevel.toFixed(2)} building ${building ? building.built.toFixed(2) : "no"} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
     }, 0);
   }
   if (chatOpen) { // while he is typing, nothing else happens, and they wait to hear it
@@ -2070,6 +2104,55 @@ function mechanicJob() {
   const car = driving ? truck : nearVehicle();
   return car && Math.hypot(car.group.position.x - garage.bay.x, car.group.position.z - garage.bay.z) < 10 ? car : null;
 }
+// The black market. At the garage, a quick swipe of the mouse to the left (or the left arrow key) turns the
+// page to what Mick does on the quiet: he buys stolen cars, no questions asked. Swipe right to go back.
+let blackMarket = false, swipe = 0, swipeAt = 0;
+const marketEl = overlay('display:none;left:50%;top:50%;transform:translate(-50%,-50%);width:430px;max-width:86%;background:rgba(12,12,14,0.95);border:2px solid #d9141e;border-radius:12px;padding:16px 20px;color:#f3e9d2;font-size:15px;z-index:5');
+function hotPrice(car) {
+  if (car.own || car.plane || !car.stolen) return 0;
+  const worth = Math.round(((car.baseTop ?? car.topSpeed ?? 30) * 9 + (/sports|classic/.test(car.name) ? 160 : /police|patrol/.test(car.name) ? 220 : 0)) / 10) * 10;
+  return Math.max(20, worth - (car.dents || 0) * 25);
+}
+function drawBlackMarket(car) {
+  const price = hotPrice(car);
+  marketEl.innerHTML = `<div style="font-size:21px;font-weight:bold;color:#ff3b30;letter-spacing:2px">BLACK MARKET</div>
+    <div style="margin:6px 0 10px;opacity:0.85">Mick wipes his hands and lowers his voice. "I know a man who buys cars. No papers, no questions."</div>
+    <div style="padding:9px 0;border-top:1px solid #3a2a2a;border-bottom:1px solid #3a2a2a">${car.own ? `Your own ${car.name}. "That one is yours. I only deal in the other kind."` : car.plane ? '"An aeroplane? Do I look like an airport?"' : !car.stolen ? `This ${car.name} is not stolen. "Bring me something hot."`
+      : `<b>Stolen ${car.name}</b><span style="float:right;color:#8fe08f;font-weight:bold">G$ ${price}</span><div style="font-size:12.5px;opacity:0.75;margin-top:3px">${car.dents ? `${car.dents} dent${car.dents > 1 ? 's' : ''}: G$ ${car.dents * 25} off. Bring them in clean for the best price.` : 'Not a mark on it: top price.'}</div>`}</div>
+    <div style="margin-top:10px;opacity:0.8">${price ? 'Press E to sell it  ·  ' : ''}swipe right ▶ to go back</div>`;
+}
+function sellHotCar() {
+  const car = mechanicJob(), price = car ? hotPrice(car) : 0;
+  if (!price) return sfx('error');
+  if (driving && truck === car) { // out he gets first
+    driving = false; setEngine(car, false); car.speed = 0;
+    player.group.position.set(car.group.position.x + Math.cos(car.heading) * 1.7, car.group.position.y, car.group.position.z - Math.sin(car.heading) * 1.7);
+    player.group.visible = true;
+  }
+  money += price;
+  sfx('coin'); sfx('wrench');
+  showMoney(); persist();
+  toast(`Mick counts out G$ ${price} and drives the ${car.name} round the back. "Never saw you. Never saw the car."`);
+  // The car is gone. If it had a place of its own (a parked car), another turns up there in a couple of minutes.
+  for (const dent of car.dentMeshes || []) car.group.remove(dent);
+  Object.assign(car, { dents: 0, dentMeshes: [], topSpeed: car.baseTop ?? car.topSpeed, stolen: false, speed: 0 });
+  car.group.visible = false;
+  car.group.position.y = -200;
+  if (car.start) setTimeout(() => { car.group.position.set(car.start.x, car.start.y, car.start.z); car.group.rotation.y = car.heading = car.start.heading; car.group.visible = true; }, 120000);
+  else { const at = vehicles.indexOf(car); if (at >= 0) vehicles.splice(at, 1); }
+  if (truck === car) truck = homeTruck;
+  blackMarket = false;
+}
+window.addEventListener('mousemove', (e) => { // a swipe: the mouse going a long way sideways in a short time
+  if (!mechanicJob()) return;
+  const now = performance.now();
+  if (now - swipeAt > 260) swipe = 0;
+  swipeAt = now;
+  swipe += e.movementX || 0;
+  if (swipe < -260 && !blackMarket) { blackMarket = true; swipe = 0; sfx('click'); }
+  if (swipe > 260 && blackMarket) { blackMarket = false; swipe = 0; sfx('click'); }
+});
+window.addEventListener('keydown', (e) => { if (mechanicJob() && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) { blackMarket = e.code === 'ArrowLeft'; sfx('click'); } });
 function repairCar() {
   const car = mechanicJob(), dents = car.dents || 0, bill = dents * DENT_PRICE;
   if (!dents) return toast('Mick looks it over. "Not a mark on it. Come back when you have hit something."');
@@ -2173,7 +2256,10 @@ function roadPrompts() {
   }
   if (shopOpen || martOpen || casinoOpen || atmOpen || boxOpen || barberOpen || chatOpen || trim) return;
   const car = mechanicJob();
-  if (car) { usePrompt.textContent = car.dents ? `Press E: Mick fixes ${car.dents} dent${car.dents > 1 ? 's' : ''} for G$ ${car.dents * DENT_PRICE}` : 'Fix-It Garage: no dents on this one'; usePrompt.style.display = 'block'; }
+  if (!car) blackMarket = false;
+  marketEl.style.display = car && blackMarket ? 'block' : 'none';
+  if (car && blackMarket) drawBlackMarket(car);
+  else if (car) { usePrompt.textContent = (car.dents ? `Press E: Mick fixes ${car.dents} dent${car.dents > 1 ? 's' : ''} for G$ ${car.dents * DENT_PRICE}` : 'Fix-It Garage: no dents on this one') + '   ·   ◀ swipe the mouse left'; usePrompt.style.display = 'block'; }
   else if (atBarber()) { usePrompt.textContent = 'Press E for a haircut'; usePrompt.style.display = 'block'; }
   else if (!driving && !boating && traffic.some((one) => one.active && one.speed < 3.5 && near(one.group.position.x, one.group.position.z, 3.4))) { usePrompt.textContent = 'Press F to pull the driver out and take the car'; usePrompt.style.display = 'block'; }
 }
@@ -2349,6 +2435,16 @@ Object.assign(TILLS, {
 });
 // Boom: a strong, sweet island drink at two Jamaican dollars a bottle. It goes in his bag; 8 drinks one. Two and he is drunk.
 const boomDrink = { key: 'boom', name: 'Boom', price: 2, amount: 1, blurb: 'A bottle for your bag. Press 8 to drink one: TWO make you drunk' };
+// The bar at Mirage. Beer goes in his bag; a rum or a martini is drunk there at the bar.
+const barDrink = (strength, words) => () => {
+  beersInHim += strength; soberTimer = 60; sfx('drink');
+  if (beersInHim >= 3) { tipsy = Math.min(90, tipsy + 30); toast(words + ' That has done it: you are drunk.'); } else toast(words);
+};
+Object.assign(TILLS, { mirage: { title: 'Mirage · the bar', greeting: 'What can I get you?', items: [
+  { key: 'beer', name: 'Beer', price: 3, amount: 1, blurb: 'A cold bottle for your bag. Press 5 to drink it' },
+  { name: 'Rum', price: 5, blurb: 'Dark rum over ice, drunk at the bar. Strong: it counts as a beer and a half', use: barDrink(1.5, 'The rum goes down warm and sweet.') },
+  { name: 'Martini', price: 6, blurb: 'Ice cold, with an olive, drunk at the bar. It counts as one beer', use: barDrink(1, 'Cold, sharp and very smooth.') },
+] } });
 // The market stalls in Kingston. Everything else is eaten or drunk on the spot.
 const boost = (seconds, words) => () => { energy = seconds; player.boost = 1.35; sfx('drink'); toast(words); };
 Object.assign(TILLS, {
@@ -2827,6 +2923,76 @@ function updateKickabout(dt) {
   footballEl.innerHTML = `⚽ Reds ${football.score[0]} – ${football.score[1]} Blues<div style="font-size:12px;font-weight:normal;opacity:0.9">You are a Red, shooting at the east goal (the yellow keeper). Run into the ball to take it · left mouse kicks</div>`;
 }
 
+// --- Police pursuit --------------------------------------------------------------------------------------------
+// Once he is wanted, a patrol car comes after him: lights going, it turns up a little way off and drives straight
+// at him, round buildings, and never into the water. It rams a car he is driving. If he is on foot and it
+// catches up with him standing still, the officers in it arrest him.
+const pursuit = { car: makePatrolCar('MIAMI POLICE  ·  UNIT 9', '9'), on: false, heading: 0, speed: 0, ram: 0, hold: 0, wait: 4, stuck: 0 };
+{
+  const lamp = (colour, x) => { const one = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.24), new THREE.MeshBasicMaterial({ color: colour })); one.position.set(x, 1.62, 0); pursuit.car.add(one); return one; };
+  pursuit.lamps = [lamp(0xff2a1a, -0.3), lamp(0x2a6aff, 0.3)];
+  pursuit.car.visible = false;
+  scene.add(pursuit.car);
+}
+function updatePursuit(dt) {
+  const here = driving ? truck.group.position : player.group.position, spot = pursuit.car.position;
+  const hunted = wanted > 0 && jailed <= 0 && !arresting && !downed && !trip && !(driving && truck.plane) && !boating && waterDepthAt(here) < 0.3;
+  if (!pursuit.on) {
+    if (!hunted || (pursuit.wait -= dt) > 0) return;
+    // It comes from behind him, from somewhere on dry land a little way off.
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const angle = (driving ? truck.heading : player.group.rotation.y) + Math.PI + (Math.random() - 0.5) * 1.6, far = 50 + Math.random() * 25;
+      probe.set(here.x + Math.sin(angle) * far, 0, here.z + Math.cos(angle) * far);
+      if (waterDepthAt(probe) > 0 || probe.x > 940 && probe.x < 2300) continue;
+      pushOut(probe, 1.4);
+      spot.copy(probe);
+      Object.assign(pursuit, { on: true, heading: angle + Math.PI, speed: 8, hold: 0, stuck: 0 });
+      pursuit.car.visible = true;
+      sfx('megaphone');
+      return;
+    }
+    pursuit.wait = 2;
+    return;
+  }
+  const dx = here.x - spot.x, dz = here.z - spot.z, far = Math.hypot(dx, dz) || 1;
+  pursuit.lamps.forEach((lamp, i) => { lamp.visible = Math.floor(gameTime * 6) % 2 === i; });
+  if (!hunted || far > 260) { // lost him, or he is in a cell: it goes away
+    pursuit.speed = Math.max(0, pursuit.speed - 14 * dt);
+    if (!hunted && (far > 30 || wanted <= 0)) { pursuit.on = false; pursuit.car.visible = false; pursuit.wait = 6; return; }
+    if (far > 260) { pursuit.on = false; pursuit.car.visible = false; pursuit.wait = 3; return; }
+  } else {
+    let turn = Math.atan2(dx, dz) - pursuit.heading;
+    turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+    pursuit.heading += THREE.MathUtils.clamp(turn, -2.2 * dt, 2.2 * dt) * Math.min(1, 0.35 + Math.abs(pursuit.speed) / 8);
+    const mine = driving ? Math.abs(truck.speed) : 0, want = far < 5 ? 0 : Math.min(36, mine + 7 + far * 0.25) * (Math.abs(turn) > 1 ? 0.45 : 1);
+    pursuit.speed += THREE.MathUtils.clamp(want - pursuit.speed, -22 * dt, 11 * dt);
+  }
+  const wasX = spot.x, wasZ = spot.z;
+  spot.x += Math.sin(pursuit.heading) * pursuit.speed * dt;
+  spot.z += Math.cos(pursuit.heading) * pursuit.speed * dt;
+  if (waterDepthAt(spot) > 0.05 || (spot.x > 955 && spot.x < 2300)) { spot.x = wasX; spot.z = wasZ; pursuit.speed = 0; } // (it stops at the water's edge)
+  pushOut(spot, 1.3);                                                                                                  // ...and goes round buildings, not through them
+  spot.y = Math.max(0, terrainAt(spot.x, spot.z)) + 0.02;
+  pursuit.car.rotation.y = pursuit.heading;
+  // Jammed against a wall and getting nowhere: it backs off and comes in from somewhere else.
+  pursuit.stuck = hunted && far > 9 && Math.hypot(spot.x - wasX, spot.z - wasZ) < 1.2 * dt ? pursuit.stuck + dt : 0;
+  if (pursuit.stuck > 3) { pursuit.on = false; pursuit.car.visible = false; pursuit.wait = 1.5; return; }
+  pursuit.ram -= dt;
+  if (!hunted) return;
+  if (driving && far < 4.2 && pursuit.ram <= 0 && pursuit.speed > 4) { // it rams him
+    pursuit.ram = 2.2;
+    sfx('crash');
+    addDent(truck);
+    truck.speed *= 0.55;
+    pursuit.speed *= 0.4;
+    toast('The patrol car rams you!');
+  }
+  // On foot, with the car right on top of him and him standing still: they jump out and grab him.
+  pursuit.hold = !driving && far < 6 && !resisting ? pursuit.hold + dt : 0;
+  if (pursuit.hold > 2.2) { pursuit.hold = 0; arrest(); }
+}
+const probe = new THREE.Vector3();
+
 // --- The tornado, the flood, and the builders ---------------------------------------------------------------
 // In every hurricane a tornado comes down on Kingston and goes from house to house, tearing four or five of
 // them to pieces, and the low ground of Jamaica floods ankle-deep. When the storm has passed the water drains
@@ -3142,6 +3308,7 @@ function buyRound() {
 // --- Radios on the beaches: one under an umbrella at Palm Beach, one on the Irie Beach Bar ---
 createRadios(scene, [
   { x: seaParts.shoreX - 10.4, y: 0.15, z: 29.3, facing: 1.9, station: 0 },
+  { x: MIRAGE.x, y: 0.15, z: MIRAGE.z, station: 4, club: true }, // the big speaker in Mirage
   { x: airport.barSpot.x + 0.9, y: floorAt(new THREE.Vector3(airport.barSpot.x, 0, airport.barSpot.z)) + 1.1, z: airport.barSpot.z - 1.6, facing: 0, station: 1 },
 ]);
 
@@ -3329,7 +3496,46 @@ function policeChoice(kind) {
   reports.push({ npc: who, kind, time: 0, name: who.name || 'the suspect', step: 0 });
   setTimeout(() => { if (call === line) hangUp('The police are on their way.'); }, 2500);
 }
+// Things going on in the street, whether he has anything to do with them or not: every so often somebody
+// near him is arrested (a patrol car pulls up, lights going), or is chased off by the police, or has a row.
+const streetCar = makePatrolCar('MIAMI POLICE  ·  UNIT 7', '7');
+streetCar.visible = false;
+scene.add(streetCar);
+let sceneWait = 20;
+function parkPatrolCar(who) {
+  const at = who.group.position, side = who.group.rotation.y + Math.PI / 2;
+  streetCar.position.set(at.x + Math.sin(side) * 3.2, Math.max(0, at.y) + 0.02, at.z + Math.cos(side) * 3.2);
+  streetCar.rotation.y = who.group.rotation.y;
+  streetCar.visible = true;
+  streetCar.userData.for = who;
+}
+function updateStreetLife(dt) {
+  if (streetCar.visible && !reports.some((one) => one.npc === streetCar.userData.for)) { streetCar.userData.gone = (streetCar.userData.gone || 0) + dt; if (streetCar.userData.gone > 2.5) { streetCar.visible = false; streetCar.userData.gone = 0; } } // it drives off once they are in the back
+  if ((sceneWait -= dt) > 0 && !(testView.has('scene') && !updateStreetLife.shown)) return;
+  sceneWait = 30 + Math.random() * 40;
+  if (storm > 0.3 || jailed > 0 || trip || wanted > 0 || downed || race) return;
+  const here = player.group.position;
+  const about = npcs.filter((one) => { if (one.away || one.state !== 'idle' && one.state !== 'walk' || one.officer || one.gang || one.fighter !== undefined || one.chat || one.talkTime > 0 || reports.some((r) => r.npc === one)) return false; const far = Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z); return far > 7 && far < 30 && Math.abs(one.group.position.y - here.y) < 2; });
+  if (!about.length) return;
+  updateStreetLife.shown = true;
+  const who = about[Math.floor(Math.random() * about.length)], name = who.name || 'somebody', roll = testView.has('scene') ? { arrest: 0, chase: 0.6, row: 0.9 }[testView.get('scene')] ?? 0 : Math.random();
+  if (roll < 0.5) { // an arrest
+    reports.push({ npc: who, kind: 'arrest', time: 3, name, step: 0 });
+    parkPatrolCar(who);
+    sfx('megaphone');
+  } else if (roll < 0.8) { // a chase
+    reports.push({ npc: who, kind: 'wanted', time: 1.4, name, step: 0 });
+    sfx('megaphone');
+    speak(who, any(['You will never take me!', 'Not today, officer!', 'Run!']), 3);
+  } else { // a row: somebody has had their wallet lifted
+    const other = about.find((one) => one !== who && Math.hypot(one.group.position.x - who.group.position.x, one.group.position.z - who.group.position.z) < 14);
+    speak(who, any(['HEY! My wallet! Stop, thief!', 'That one! He took my bag!', 'Give that back!']), 4);
+    who.state = 'idle'; who.timer = 4;
+    if (other) { speak(other, any(['It was not me!', 'Wrong guy! Wrong guy!', 'Never touched it!']), 3); scareNpc(other, 10); }
+  }
+}
 function updateEmergency(dt) {
+  updateStreetLife(dt);
   // The ambulance: a few seconds after the call it is there, and then you are at the doctor's.
   if (rescue) {
     rescue.time += dt;
@@ -3367,6 +3573,7 @@ function updateEmergency(dt) {
       if (report.step === 0 && report.time > 4) {
         report.step = 1;
         sfx('megaphone');
+        if (!streetCar.visible) parkPatrolCar(who);
         who.state = 'idle'; who.timer = 9; who.talkTime = 8;
         speak(who, any(['Me?! What did I do?', 'Officer, there is some mistake!', 'I want a lawyer!', 'Mi neva do nuttin!']), 3.5);
         toast(`POLICE! "${report.name}, you are under arrest. Hands where we can see them."`);
@@ -3503,7 +3710,7 @@ function useKey() {
   if (ticketDesk()) return setTickets(true);
   if (barberOpen) return setBarber(false);
   if (atBarber()) return setBarber(true);
-  if (mechanicJob()) return repairCar();
+  if (mechanicJob()) return blackMarket ? sellHotCar() : repairCar();
   if (boxOpen) return setBox(false);
   if (atBookie()) return setBox(true);
   if (photosOpen) return showPhotos(false);
@@ -3553,6 +3760,7 @@ const truckStart = (new URLSearchParams(location.search).get('truckat') || '677,
 const homeTruck = Object.assign(createTruck(scene, renderer, truckStart[0], truckStart[1], truckStart[2]), { name: 'truck', own: true });
 // Other people's cars, parked about the place. They drive like the truck, but taking one is theft.
 const vehicles = [homeTruck, ...createCars(scene, renderer), ...airport.planes, ...cuba.cars];
+for (const one of vehicles) one.start = { x: one.group.position.x, y: one.group.position.y, z: one.group.position.z, heading: one.heading ?? one.group.rotation.y }; // where each one lives
 // The patrol cars outside both police stations can be taken too.
 for (const station of [policeStation, miamiPD]) for (const { car, block } of station.userData.cars) {
   scene.attach(car); // lift it out of the station so it can drive away
@@ -3579,6 +3787,86 @@ const nearVehicle = () => {
 };
 const speedo = document.getElementById('speed');
 let driving = false;
+// The driver's door. Every car is given one the first time it is needed: a panel in the car's own paint,
+// hinged at its front edge, on the side he gets in and out.
+let boarding = null;
+function carDoor(car) {
+  if (car.door) return car.door;
+  // Its paint: the colour of the biggest panel on the car (which is its body).
+  let paint = null, most = 0;
+  car.group.traverse((part) => { if (!part.isMesh || part.material.transparent || !part.material.color) return; part.geometry.computeBoundingBox(); const b = part.geometry.boundingBox, size = (b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z) * part.scale.x * part.scale.y * part.scale.z; if (size > most) { most = size; paint = part.material; } });
+  paint ??= new THREE.MeshStandardMaterial({ color: 0x8f9396 });
+  const hinge = new THREE.Group();
+  const glassy = new THREE.MeshStandardMaterial({ color: 0x10161a, roughness: 0.1, metalness: 0.6 }), chrome = new THREE.MeshStandardMaterial({ color: 0xdfe2e4, roughness: 0.15, metalness: 1 });
+  const piece = (material, w, h, d, x, y, z) => { const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material); mesh.position.set(x, y, z); hinge.add(mesh); return mesh; };
+  if (car.shape) {
+    // One of the ordinary cars: its measurements are known, so the door is cut exactly. It runs from the
+    // front pillar back to the pillar in the middle, the full height of the body, with its own window above.
+    const { width, ride, body, cabinH, cabinL, cabinZ } = car.shape, long = cabinL / 2 - 0.08, deck = ride + body;
+    hinge.position.set(width / 2 + 0.014, 0, cabinZ + cabinL / 2 - 0.1);             // hinged at the front pillar, flush with the side
+    piece(paint, 0.05, body * 0.84, long, 0, ride + body * 0.5, -long / 2);          // the door itself
+    piece(glassy, 0.035, cabinH * 0.62, long * 0.9, -0.12, deck + cabinH / 2, -long / 2);   // its window (set in, as the cabin is narrower than the body)
+    piece(paint, 0.05, cabinH * 0.72, 0.06, -0.12, deck + cabinH / 2 - 0.02, -long + 0.03); // the window frame's back edge
+    piece(paint, 0.05, 0.05, long, -0.12, deck + cabinH * 0.84, -long / 2);          // ...and its top
+    piece(chrome, 0.03, 0.03, 0.14, 0.03, deck - 0.12, -long + 0.22);                // the handle
+  } else {
+    // Anything else (the pickup, a patrol car): measure it, and make a door to suit.
+    const keep = [car.group.position.clone(), car.group.quaternion.clone()];
+    car.group.position.set(0, 0, 0); car.group.quaternion.identity(); car.group.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(car.group), tall = box.max.y - box.min.y, long = Math.min(1.15, (box.max.z - box.min.z) * 0.24);
+    car.group.position.copy(keep[0]); car.group.quaternion.copy(keep[1]); car.group.updateMatrixWorld(true);
+    const half = Math.min(box.max.x, -box.min.x) - 0.05, sill = box.min.y + tall * 0.22, waist = box.min.y + tall * 0.56, roof = box.min.y + tall * 0.9;
+    hinge.position.set(half + 0.02, 0, (box.max.z + box.min.z) / 2 + (box.max.z - box.min.z) * 0.14);
+    piece(paint, 0.05, waist - sill, long, 0, (waist + sill) / 2, -long / 2);
+    piece(glassy, 0.035, (roof - waist) * 0.8, long * 0.88, -0.08, waist + (roof - waist) * 0.45, -long / 2);
+    piece(paint, 0.05, 0.05, long, -0.08, waist + (roof - waist) * 0.88, -long / 2);
+    piece(chrome, 0.03, 0.03, 0.14, 0.03, waist - 0.1, -long + 0.22);
+  }
+  hinge.visible = false; // (shut, it is simply part of the car's side)
+  hinge.userData.swing = 0;
+  car.group.add(hinge);
+  car.door = hinge;
+  return hinge;
+}
+const BOARD = { walk: 0.35, open: 0.8, climb: 1.2, shut: 1.65 }; // when each part of getting in is over, in seconds
+function updateBoarding(dt) {
+  if (testView.has('board') && !updateBoarding.tried && player.bones) { updateBoarding.tried = true; toggleDriving(); }           // ?board: he gets into the nearest car, door and all
+  if (testView.has('market') && !updateBoarding.hot && player.bones && mechanicJob()) { updateBoarding.hot = true; mechanicJob().stolen = !mechanicJob().own; blackMarket = true; } // ?market: at the garage, the black market page
+  for (const car of vehicles) { // any door that was flung open on the way out swings shut again
+    if (!car.door || boarding?.car === car) continue;
+    car.door.userData.swing = Math.max(0, car.door.userData.swing - dt);
+    const s = car.door.userData.swing;
+    car.door.visible = s > 0;
+    car.door.rotation.y = -Math.sin(Math.min(1, s / 0.9) * Math.PI) * 1.15; // (outward)
+    if (s > 0 && s - dt <= 0) sfx('land');
+  }
+  if (!boarding) return;
+  const { car } = boarding, door = carDoor(car), there = car.group.position, here = player.group.position;
+  const before = boarding.time;
+  boarding.time += dt;
+  const t = boarding.time, doorX = there.x + Math.cos(car.heading) * 1.75, doorZ = there.z - Math.sin(car.heading) * 1.75, facing = Math.atan2(there.x - doorX, there.z - doorZ);
+  door.visible = t > BOARD.walk;
+  door.rotation.y = -1.15 * (t < BOARD.open ? ease(BOARD.walk, BOARD.open, t) : 1 - ease(BOARD.climb, BOARD.shut, t));
+  if (t < BOARD.walk) { // to the door, turning to face it
+    const u = ease(0, BOARD.walk, t);
+    here.x = boarding.from.x + (doorX - boarding.from.x) * u; here.z = boarding.from.z + (doorZ - boarding.from.z) * u;
+    let turn = facing - boarding.turned; turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+    player.group.rotation.y = boarding.turned + turn * u;
+  } else if (t < BOARD.open) { here.x = doorX; here.z = doorZ; player.group.rotation.y = facing; }
+  else if (t < BOARD.climb) { // in he goes
+    const u = ease(BOARD.open, BOARD.climb, t);
+    here.x = doorX + (there.x - doorX) * u * 0.8; here.z = doorZ + (there.z - doorZ) * u * 0.8;
+    player.group.rotation.y = facing;
+    if (before < BOARD.open) sfx('door');
+  }
+  if (t >= BOARD.climb && !driving) { // he is in the seat: the engine starts
+    truck = car;
+    driving = true;
+    setEngine(car, true);
+    player.group.visible = false;
+  }
+  if (t >= BOARD.shut) { door.visible = false; door.rotation.y = 0; sfx('land'); boarding = null; }
+}
 function toggleDriving() {
   const here = player.group.position;
   if (trip) return; // a passenger stays in his seat
@@ -3618,12 +3906,15 @@ function toggleDriving() {
     here.set(there.x + Math.cos(truck.heading) * 1.7, there.y, there.z - Math.sin(truck.heading) * 1.7);
     player.group.rotation.y = truck.heading;
     player.group.visible = true;
+    if (!truck.plane && !truck.bike) { carDoor(truck).userData.swing = 0.9; sfx('land'); } // the door swings open as he gets out, and shut behind him
+  } else if (boarding) {
+    return; // already half-way in
   } else if (player.downTime < 0 && Math.hypot(here.x - there.x, here.z - there.z) < 3.4) {
-    driving = true;
-    setEngine(truck, true);
-    player.group.visible = false;
     gun.equipped = false;
     if (truck.block) truck.block.height = 0; // nothing is parked there any more
+    // A car has a door: he goes to it, opens it, gets in, and pulls it shut. (Planes and motorbikes he just climbs onto.)
+    if (truck.plane || truck.bike || testView.has('drive') || testView.has('steal') || testView.has('plane')) { driving = true; setEngine(truck, true); player.group.visible = false; }
+    else boarding = { car: truck, time: 0, from: here.clone(), turned: player.group.rotation.y };
     if (!truck.own && !truck.stolen) { // somebody else's car
       truck.stolen = true;
       commitCrime();
@@ -3668,6 +3959,7 @@ let guardTime = 0, guardBlend = 0; // his fists stay up for a moment after a pun
 const keys = new Set();
 window.addEventListener('keydown', (e) => {
   if (chatOpen) return; // typing to somebody: the keys are words, not controls
+  if (e.ctrlKey && document.pointerLockElement === canvas) e.preventDefault(); // (Ctrl is the kick: stop the browser treating Ctrl+S, Ctrl+D and so on as its own)
   keys.add(e.code);
   if (e.code === 'Space') e.preventDefault(); // stop the page scrolling
   if (!e.repeat) {
@@ -3695,7 +3987,7 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyP') setPhone(!phoneOpen);
     if (e.code === 'KeyB') useSpray();
     if (e.code === 'KeyN' && driving && !truck.plane) { sfx('click'); toast(`♪ ${nextStation()}`); } // the car radio
-    if (e.code === 'KeyX') startKick();
+    if (e.code === 'KeyX' || e.code === 'ControlLeft' || e.code === 'ControlRight') { if (byBall()) kickQueued = true; startKick(); } // X or Ctrl: a kick (at the football, if he is by it)
     if (e.code === 'KeyZ') startThrow();
     if (e.code === 'KeyQ') { // draw or put away the gun
       if (owned.size) gun.equipped = !gun.equipped;
@@ -3740,7 +4032,22 @@ cam.yaw = airport.home.facing + Math.PI;
 if (testView.has('at')) { // ?at=x,z starts the player somewhere else
   const [x, z, y = 0] = testView.get('at').split(',').map(Number); // (a third number is the height, for upstairs)
   player.group.position.set(x, y, z);
+} else { // otherwise he starts exactly where he was standing when the page was last closed or reloaded
+  try {
+    const spot = JSON.parse(localStorage.getItem('gta7-place'));
+    if (spot && [spot.x, spot.y, spot.z, spot.facing, spot.yaw].every(Number.isFinite)) { player.group.position.set(spot.x, spot.y, spot.z); player.group.rotation.y = spot.facing; cam.yaw = spot.yaw; }
+  } catch { /* no saved place: he starts at home */ }
 }
+// Where he is, noted down once a second (and as the page closes), so that a reload puts him straight back there.
+let placeWait = 0;
+function notePlace(dt = 9) {
+  if ((placeWait -= dt) > 0 || testView.has('at')) return;
+  placeWait = 1;
+  if (!player.bones || driving && truck.plane || trip || jailed > 0 || downed || sleeping) return; // (not in mid-air, in a cell, or mid-journey: he keeps the last good place)
+  const at = driving ? truck.group.position : boating ? boating.group.position : player.group.position;
+  try { localStorage.setItem('gta7-place', JSON.stringify({ x: +at.x.toFixed(2), y: +(driving || boating ? Math.max(0, floorAt(at)) : player.group.position.y).toFixed(2), z: +at.z.toFixed(2), facing: +player.group.rotation.y.toFixed(3), yaw: +cam.yaw.toFixed(3) })); } catch { /* no storage */ }
+}
+window.addEventListener('pagehide', () => notePlace());
 if (testView.has('camh')) Object.assign(cam, { height: Number(testView.get('camh')), pitch: 0.02 }); // ?camh=1.7 puts the camera at head height
 if (testView.has('face')) player.group.rotation.y = Number(testView.get('face')); // ?face=1.57 turns him
 if (testView.has('yaw')) cam.yaw = Number(testView.get('yaw')); // ?yaw=1.5 turns the camera
@@ -3839,6 +4146,7 @@ const npcs = createNpcs(scene, MAP_SIZE / 2, testView.has('npc') ? new THREE.Vec
    cuba.barman, ...cuba.people,                                    // the barman on the plaza in Cuba
    ...airport.builders,                            // the two builders in Kingston
    airport.police.officer, ...airport.police.prisoners, // Kingston's desk sergeant and the four prisoners in its cells
+   MIRAGE.barman, ...MIRAGE.people,                // the barman, the dancers and the drinkers in Mirage
    ...football.spots,                              // the five footballers on the pitch inside the track
    airport.track.coach, ...airport.track.runners,  // the coach and the five other sprinters at the track
    BIGGS, BENNY, CUSTOMS,                          // the cigarette run: the man with the crates, the buyer, and the customs officer
@@ -3952,6 +4260,7 @@ function step(dt) {
           stainGround(wound.x + (Math.random() - 0.5) * 0.5, wound.y, wound.z + (Math.random() - 0.5) * 0.5, 0.14 + Math.random() * 0.14);
         }
         playStrike('punch');
+        bloody(target);
         if (knockedOut && !inRing(target)) dropCash(target.group.position, target.gang ? [10, 20, 50][Math.floor(Math.random() * 3)] : undefined);
         if (!target.gang && !inRing(target)) commitCrime(); // (a bout in the ring is legal)
         if (testView.has('npc')) console.log(knockedOut ? 'TEST punch knocked out' : 'TEST punch landed on npc');
@@ -4286,6 +4595,9 @@ function step(dt) {
   roadPrompts();
   updateIllness(dt);
   updateSmuggle();
+  notePlace(dt);
+  updateBoarding(dt);
+  updatePursuit(dt);
   updateStorm(dt);
   updateKickabout(dt);
   updateTwister(dt);

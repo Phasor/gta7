@@ -117,6 +117,19 @@ const STATIONS = [
       note(t, chord[0] + 24 + [0, third(chord), 7, 12, 7, third(chord), 0, 7][s % 8], len * 0.9, 0.035, 'square', 2600);
       if (bar % 4 >= 2 && (s === 0 || s === 6 || s === 12) && chance(bar % 8, s) > 0.3) note(t, 81 + [0, 3, 5, 7, 10, 12][Math.floor(chance(s + 2, bar % 8) * 6)], len * 5, 0.06, 'sawtooth', 2200, 0.03);
     } },
+  { name: 'Mirage', kind: 'club', bpm: 122, swing: 0, chords: [[45, 'm'], [45, 'm'], [41, 'M'], [43, 'M']],
+    play(t, s, bar, chord, next, len) {
+      if (s % 4 === 0) kick(t, 0.6);
+      if (s === 4 || s === 12) { snare(t, 0.15, 0.1); burst(t + 0.012, 0.09, 0.09, 'bandpass', 2600); }   // a clap
+      if (s % 4 === 2) hat(t, 0.07); else if (s % 2) hat(t, 0.02);
+      const bass = { 0: 0, 3: 0, 6: 12, 7: 12, 10: 7, 11: 0, 14: 10 }[s];
+      if (bass !== undefined) note(t, chord[0] - 12 + bass, len * 1.3, 0.3, 'sawtooth', 460);
+      if (s === 2 || s === 5 || s === 10 || s === 13) chordOf(t, chord, 12, len * 0.9, 0.035, 'square', 2100);    // organ stabs, off the beat
+      // The hook: the same eight notes every other pair of bars, and an answer to it in between.
+      const hook = bar % 4 < 2 ? [0, null, 0, 3, null, 5, 3, null, 0, null, 0, 3, null, 7, 5, null] : [7, null, 7, 5, null, 3, null, 0, 3, null, 3, 5, null, 3, 0, null];
+      if (hook[s] !== null) note(t, 69 + hook[s], len * 1.4, 0.075, 'square', 2600, 0.01);
+      if (bar % 8 === 7 && s >= 8) burst(t, 0.05, 0.02 + (s - 8) * 0.012, 'highpass', 5000);                       // a rising hiss into the next round
+    } },
 ];
 
 // --- The radios standing on the beaches ------------------------------------------------
@@ -125,6 +138,7 @@ export function createRadios(scene, spots) { // spots: [{ x, y, z, facing, stati
   const body = new THREE.MeshStandardMaterial({ color: 0x2b2e33, roughness: 0.5 }), steel = new THREE.MeshStandardMaterial({ color: 0xb9bdc2, roughness: 0.3, metalness: 0.7 });
   const mesh = new THREE.MeshStandardMaterial({ color: 0x0f1012, roughness: 0.9 });
   for (const spot of spots) {
+    if (spot.club) { beachRadios.push({ ...spot, group: new THREE.Group() }); continue; } // (the club's speakers are part of its building)
     const radio = new THREE.Group();
     const add = (geometry, material, x, y, z) => { const part = new THREE.Mesh(geometry, material); part.position.set(x, y, z); part.castShadow = true; radio.add(part); return part; };
     add(new THREE.BoxGeometry(0.62, 0.3, 0.17), body, 0, 0.15, 0);
@@ -161,6 +175,11 @@ export function updateRadio(dt, state) {
   if (state.inCar) { station = carStation; volume = 0.5; }
   else for (const radio of beachRadios) { // the nearest one in earshot: thin and tinny, out of a small speaker
     const far = Math.hypot(radio.x - state.position.x, radio.z - state.position.z);
+    if (radio.club) { // a club: loud and full inside; from the street, just the thud of the bass through the walls
+      const inside = far < 15 && Math.abs(state.position.y - radio.y) < 3, heard = inside ? 0.8 : far < 42 ? 0.4 * (1 - far / 42) : 0;
+      if (heard > volume) { station = radio.station; volume = heard; high = 30; low = inside ? 9000 : 520; }
+      continue;
+    }
     const loud = far < REACH ? 0.55 * (1 - far / REACH) ** 2 : 0;
     if (loud > volume) { station = radio.station; volume = loud; high = 320; low = 3400; }
   }

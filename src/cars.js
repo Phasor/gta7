@@ -131,7 +131,8 @@ export function buildCar(renderer, style, colour) {
     spinners.push(wheel);
     if (front) steerers.push(pivot);
   }
-  return { group, spinners, steerers, speed: 0, steer: 0, engine: null, topSpeed: s.top, size: { hw: W / 2, hl: L / 2, deck } };
+  return { group, spinners, steerers, speed: 0, steer: 0, engine: null, topSpeed: s.top, size: { hw: W / 2, hl: L / 2, deck },
+    shape: { width: W, ride: s.ride, body: s.body, cabinH, cabinL, cabinZ } }; // (what the driver's door is cut to fit)
 }
 
 // Builds every parked car. Each can be driven exactly like the truck.

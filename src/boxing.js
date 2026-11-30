@@ -1,4 +1,4 @@
-// Miami Fight Club: an open-air boxing ring in the gap beside Club Neon. A
+// Miami Fight Club: an open-air boxing ring in the gap beside Mirage. A
 // bookie's booth takes legal bets, the fighters wait in their corner by the
 // ring, and the bouts happen up on the canvas. The front faces +Z, the street.
 import * as THREE from 'three';
