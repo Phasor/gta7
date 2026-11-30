@@ -381,6 +381,40 @@ function furnishLobby(tower, spec, solid) {
   }
 }
 
+// A billboard: a great painted board on two steel legs, lit so that it shows at night. turn: which way it faces
+// (0: toward lower z; half a turn of pi: the other way). ad: [headline, small line, [sky colours], ink].
+function billboard(scene, kit, x, z, turn, [headline, small, [top, bottom], ink], tall = false) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024; canvas.height = 448;
+  const paint = canvas.getContext('2d'), wash = paint.createLinearGradient(0, 0, 0, 448);
+  wash.addColorStop(0, top); wash.addColorStop(1, bottom);
+  paint.fillStyle = wash; paint.fillRect(0, 0, 1024, 448);
+  paint.globalAlpha = 0.16; paint.fillStyle = '#ffffff';
+  paint.beginPath(); paint.arc(860, 120, 190, 0, 7); paint.fill();                                 // a big pale sun in the corner
+  for (let ray = 0; ray < 6; ray++) paint.fillRect(0, 300 + ray * 26, 1024, 9 - ray);              // and bands low down, like light on water
+  paint.globalAlpha = 1;
+  paint.textAlign = 'center'; paint.textBaseline = 'middle';
+  let size = 190;
+  do { size -= 6; paint.font = `italic 900 ${size}px Impact, 'Arial Black', sans-serif`; } while (paint.measureText(headline).width > 900);
+  paint.fillStyle = 'rgba(0,0,0,0.35)'; paint.fillText(headline, 518, 196);
+  paint.fillStyle = ink; paint.fillText(headline, 512, 188);
+  paint.font = 'bold 44px system-ui, sans-serif'; paint.fillStyle = ink; paint.globalAlpha = 0.92;
+  paint.fillText(small, 512, 352);
+  paint.globalAlpha = 1; paint.lineWidth = 14; paint.strokeStyle = '#f4f2ea'; paint.strokeRect(7, 7, 1010, 434);
+  const picture = new THREE.CanvasTexture(canvas);
+  picture.colorSpace = THREE.SRGBColorSpace;
+  const holder = new THREE.Group(), high = tall ? 9.5 : 7.5;
+  holder.position.set(x, 0, z);
+  holder.rotation.y = turn;
+  const face = new THREE.MeshStandardMaterial({ map: picture, emissive: 0xffffff, emissiveMap: picture, emissiveIntensity: 0.45, roughness: 0.8 });
+  block(holder, [kit.metal, kit.metal, kit.metal, kit.metal, kit.metal, face], 9.6, 4.2, 0.3, 0, high, 0);   // (the picture is on the face that looks out from the board)
+  for (const side of [-1, 1]) block(holder, kit.metal, 0.34, high - 2.1, 0.34, side * 3.4, (high - 2.1) / 2, 0.05);
+  block(holder, kit.metal, 9.8, 0.14, 0.9, 0, high - 2.2, -0.3);                                   // the walkway along the bottom
+  for (const lampX of [-3, 0, 3]) block(holder, new THREE.MeshBasicMaterial({ color: 0xfff3cf }), 0.5, 0.1, 0.22, lampX, high - 2.1, -0.7); // and the lamps that light it
+  scene.add(holder);
+  const dx = Math.abs(Math.cos(turn)) * 3.4, dzz = Math.abs(Math.sin(turn)) * 3.4;
+  for (const side of [-1, 1]) addObstacle(x + side * dx - 0.25, x + side * dx + 0.25, z + side * dzz - 0.25, z + side * dzz + 0.25, high);
+}
 // Spray paint: things people have written on walls, in fat sprayed letters with an outline and a few runs of paint.
 const SPRAYED = ['VIVA MIAMI', 'SHARKS WUZ HERE', 'GATORS 4 EVER', 'STAY WILD', 'TOO HOT', 'NO RULES', 'DREAM BIG', 'SUN SEA TROUBLE', 'BEACH BUMS', 'FREE THE PELICAN', 'LUCKY 7', 'MIAMI NEVER SLEEPS'];
 const SPRAY_INKS = ['#ff2fa8', '#22e0e8', '#ffe01a', '#ff6a1a', '#8a4fff', '#3fe05a', '#ffffff'];
@@ -841,14 +875,14 @@ export function createCity(scene, startX) {
     ctx.strokeStyle = 'rgba(90,80,65,0.45)';
     ctx.strokeRect(0, 0, s, s);
   }, 160, 14) });
-  const length = 540, middle = startX - 280 + length / 2; // the city now runs from x = 360 to x = 900
+  const length = 760, middle = startX - 500 + length / 2; // the city now runs from x = 140 to x = 900
   block(scene, paving, length, 0.05, 46, middle, 0.025, NEAR_EDGE - 23).castShadow = false;
   block(scene, paving, length, 0.05, 46, middle, 0.025, FAR_EDGE + 23).castShadow = false;
   clearings[41].set(middle - length / 2, NEAR_EDGE - 46.2, middle + length / 2, FAR_EDGE + 46.2);
 
   // The welcome sign as you drive in.
-  for (const pz of [-12.2, -17.8]) { block(scene, kit.metal, 0.3, 5.2, 0.3, startX - 292, 2.6, pz); addObstacle(startX - 292.2, startX - 291.8, pz - 0.2, pz + 0.2, 5.5); }
-  block(scene, new THREE.MeshBasicMaterial({ map: label('WELCOME TO MIAMI', 'THE SUNSHINE CAPITAL', '#f2659a', '#fff8e8', 1024, 256) }), 0.2, 2.2, 7.4, startX - 292, 4.3, -15);
+  for (const pz of [-12.2, -17.8]) { block(scene, kit.metal, 0.3, 5.2, 0.3, startX - 496, 2.6, pz); addObstacle(startX - 496.2, startX - 495.8, pz - 0.2, pz + 0.2, 5.5); }
+  block(scene, new THREE.MeshBasicMaterial({ map: label('WELCOME TO MIAMI', 'THE SUNSHINE CAPITAL', '#f2659a', '#fff8e8', 1024, 256) }), 0.2, 2.2, 7.4, startX - 496, 4.3, -15);
 
   const X = (i) => startX + 10 + i * 52; // five plots down each side of the street
   const buildings = [
@@ -896,7 +930,40 @@ export function createCity(scene, startX) {
       tiers: [{ floors: 6, inset: 0 }], ledges: true, fin: 'MIRAGE', corner: true },
     { side: 'near', x: X(4), w: 32, d: 22, style: 'condo', kind: 'hotel', wall: 0xfdfbf5, accent: 0x2fb3a8, glass: '#2f5560', neon: 0x3ff0d8, name: 'MIRAMAR SUITES',
       tiers: [{ floors: 4, inset: 0 }, { floors: 3, inset: 3 }, { floors: 3, inset: 6 }], ledges: true, steps: true, roofSign: 'MIRAMAR' },
+    // The city grown westward: four more plots down each side, toward Palm Ave. Far side first.
+    { side: 'far', x: X(-6), w: 28, d: 17, style: 'deco', kind: 'hotel', wall: 0x7fd6e0, accent: 0xfff2d6, glass: '#2d4a55', neon: 0x3fe0ff, name: 'THE STARLITE',
+      tiers: [{ floors: 3, inset: 0 }], ledges: true, fin: 'STARLITE', steps: true },
+    { side: 'far', x: X(-7), w: 30, d: 18, style: 'condo', kind: 'condo', wall: 0xffe08a, accent: 0xf4f6f6, glass: '#3a5f6e', neon: 0xffc23a, name: 'SUNRISE APARTMENTS',
+      tiers: [{ floors: 8, inset: 0 }], balconies: 0xffc86a },
+    { side: 'far', x: X(-8), w: 24, d: 20, style: 'glass', kind: 'office', wall: 0x2a9ad0, accent: 0xf4fbfb, glass: '#5fb8e0', neon: 0xdfeaff, name: 'PALM COURT',
+      tiers: [{ floors: 10, inset: 0 }, { floors: 4, inset: 2.5 }], crown: true },
+    { side: 'far', x: X(-9), w: 28, d: 17, style: 'deco', kind: 'hotel', wall: 0xf7c26a, accent: 0x1f9ab0, glass: '#2d4a55', neon: 0xff8a1e, name: 'THE MARLIN',
+      tiers: [{ floors: 5, inset: 0 }], ledges: true, fin: 'MARLIN', steps: true },
+    // ...and the near side.
+    { side: 'near', x: X(-6), w: 26, d: 18, style: 'deco', kind: 'club', wall: 0xf2a23a, accent: 0x2a1a4a, glass: '#3a2218', neon: 0xffd23a, name: 'THE TIKI LOUNGE',
+      tiers: [{ floors: 2, inset: 0 }], ledges: true, corner: true, roofSign: 'TIKI LOUNGE' },
+    { side: 'near', x: X(-7), w: 24, d: 20, style: 'glass', kind: 'office', wall: 0xe0a82a, accent: 0x2a1a0a, glass: '#d9a85a', neon: 0xffd23a, name: 'GOLD COAST TOWER',
+      tiers: [{ floors: 14, inset: 0 }], spire: 10 },
+    { side: 'near', x: X(-8), w: 28, d: 17, style: 'deco', kind: 'hotel', wall: 0xffd0a0, accent: 0x8a4fd0, glass: '#2d4a55', neon: 0x8a4fff, name: 'THE AVALON',
+      tiers: [{ floors: 3, inset: 0 }], ledges: true, fin: 'AVALON', steps: true },
+    { side: 'near', x: X(-9), w: 30, d: 18, style: 'condo', kind: 'condo', wall: 0x9fe0d8, accent: 0xf4f6f6, glass: '#3a5f6e', neon: 0x3ff0d8, name: 'LAGOON SUITES',
+      tiers: [{ floors: 6, inset: 0 }, { floors: 3, inset: 3 }], balconies: 0x6fd0c8 },
   ];
+  // Billboards: in the gaps between the new buildings on both sides of the street, and one as you drive in.
+  {
+    const ADS = [
+      ['SOLAR COLA', 'THE TASTE OF SUNSHINE', ['#ff8a1e', '#ffd23a'], '#7a1a0a'], ['GATOR FM 98.7', 'MIAMI NEVER TURNS IT OFF', ['#1a1a3a', '#3fa8ff'], '#ffe14f'],
+      ['MIRAGE', 'OPEN ALL NIGHT · THE STRIP', ['#0e0c16', '#2a2a6a'], '#3fa8ff'], ['LUCKY PALM', 'CASINO · SLOTS · ROULETTE', ['#1a1a22', '#6a4a12'], '#ffd23a'],
+      ['FIX-IT GARAGE', 'TEN BUCKS A DENT · BREW ST', ['#c41f1f', '#ff8a1e'], '#fff8e8'], ['FLY GATOR AIR', 'JAMAICA · CUBA · DAILY', ['#1f9ad0', '#9fe8ff'], '#fff8e8'],
+      ['BOOM!', 'TWO AND YOU ARE DONE', ['#ffd21a', '#ff8a1e'], '#d9141e'], ['SUNBLOCK 50', 'DO NOT GET BURNED', ['#ffe08a', '#ff9a4a'], '#1a4a8a'],
+      ['VISIT JAMAICA', 'BEACHES · MOUNTAINS · IRIE', ['#0a6a3a', '#ffd21a'], '#16181c'],
+    ];
+    [X(-6) + 26, X(-7) + 26, X(-8) + 26, X(-9) + 26].forEach((gx, n) => {
+      billboard(scene, kit, gx, FAR_EDGE + 9, 0, ADS[n * 2]);                    // far side, facing the street
+      billboard(scene, kit, gx, NEAR_EDGE - 9, Math.PI, ADS[n * 2 + 1]);         // near side, facing it too
+    });
+    billboard(scene, kit, startX - 506, FAR_EDGE + 15, Math.PI / 2, ADS[8], true); // and a tall one as you drive into the city
+  }
   // Ground neon in six colours (no green, no pink), one per building.
   const pool = canvasTexture(64, (ctx, s) => { // soft-edged patch of light
     ctx.fillStyle = '#000';

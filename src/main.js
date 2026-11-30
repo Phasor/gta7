@@ -30,7 +30,7 @@ import { createBank, setVaultDoor, VAULT_PEOPLE, portrait } from './bank.js';
 import { createDogs, updateDogs, findDogHit, dogNear, hurtDog, patDog } from './dogs.js';
 import { createTraffic, updateTraffic, createIslandTraffic, updateIslandTraffic } from './traffic.js';
 import { createMap, updateMap, toggleMap } from './map.js';
-import { createAirport, updateAirport, updatePlane, resetPlane } from './airport.js';
+import { createAirport, updateAirport, updatePlane, resetPlane, onJamaica } from './airport.js';
 import { createCuba } from './cuba.js';
 import { createFootball, updateFootball } from './football.js';
 import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
@@ -1720,7 +1720,7 @@ function updateTalk(dt) {
     setTimeout(() => {
       for (let frame = 0; frame < Number(testView.get('sim')); frame++) step(1 / 30);
       const p = player.group.position;
-      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} pursuit ${pursuit.on ? Math.hypot(pursuit.car.position.x - player.group.position.x, pursuit.car.position.z - player.group.position.z).toFixed(0) + "m" : "no"} boarding ${boarding ? boarding.time.toFixed(1) : "no"} driving ${driving} football ${football.score.join("-")} ball ${(football.ball.position.x - football.cx).toFixed(1)},${(football.ball.position.z - football.cz).toFixed(1)} reports ${reports.map((one) => one.kind + ":" + one.npc.state + ":" + one.time.toFixed(0)).join(",") || "none"} people ${npcs.filter((one) => !one.away).length} twister ${twister.strength.toFixed(2)} wrecked ${airport.cottages.filter((one) => one.wrecked).length} flood ${floodLevel.toFixed(2)} building ${building ? building.built.toFixed(2) : "no"} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
+      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} prints ${prints.filter((one) => one.visible).length} (y ${prints[0].position.y.toFixed(3)} me ${player.group.position.y.toFixed(3)}) sand ${onSand(player.group.position.x, player.group.position.z)} ground ${player.onGround} pursuit ${pursuit.on ? Math.hypot(pursuit.car.position.x - player.group.position.x, pursuit.car.position.z - player.group.position.z).toFixed(0) + "m" : "no"} boarding ${boarding ? boarding.time.toFixed(1) : "no"} driving ${driving} football ${football.score.join("-")} ball ${(football.ball.position.x - football.cx).toFixed(1)},${(football.ball.position.z - football.cz).toFixed(1)} reports ${reports.map((one) => one.kind + ":" + one.npc.state + ":" + one.time.toFixed(0)).join(",") || "none"} people ${npcs.filter((one) => !one.away).length} twister ${twister.strength.toFixed(2)} wrecked ${airport.cottages.filter((one) => one.wrecked).length} flood ${floodLevel.toFixed(2)} building ${building ? building.built.toFixed(2) : "no"} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
     }, 0);
   }
   if (chatOpen) { // while he is typing, nothing else happens, and they wait to hear it
@@ -2893,6 +2893,63 @@ function updateStorm(dt) {
       hurtPlayer(12);
     }
   }
+}
+
+// --- Footprints in the sand ----------------------------------------------------------------------------------
+// Walking on a beach he leaves a trail: left, right, left, right, each print pressed into the sand the way he
+// was going. They last about half a minute, getting fainter, and the sea washes them out sooner at its edge.
+let loadedUp = false;
+const printPicture = (() => { // a bare right foot pressed into the sand: heel, arch, the ball of the foot and five toes. It is the sand's own colour, only in shadow.
+  const canvas = document.createElement('canvas');
+  canvas.width = 64; canvas.height = 128;
+  const ink = canvas.getContext('2d');
+  const foot = (grow) => {
+    const blob = (x, y, rx, ry, turn = 0) => { ink.beginPath(); ink.ellipse(x, y, rx + grow, ry + grow, turn, 0, 7); ink.fill(); };
+    blob(33, 104, 12, 16);            // heel
+    blob(37, 80, 9, 20, 0.12);        // the outer edge of the foot (the arch, on the inside, hardly touches)
+    blob(31, 54, 17, 19, -0.15);      // the ball of the foot
+    blob(16, 22, 7.5, 10, -0.1);      // big toe
+    blob(30, 15, 5.5, 7.5); blob(41, 18, 5, 7); blob(50, 24, 4.5, 6); blob(56, 32, 4, 5); // and the other four, getting smaller
+  };
+  for (const [grow, alpha] of [[3, 0.06], [1.5, 0.1], [0, 0.16]]) { ink.fillStyle = `rgba(0, 0, 0, ${alpha})`; foot(grow); } // pure shadow, soft at the edge: it darkens the sand without changing its colour
+  ink.globalCompositeOperation = 'source-atop';
+  ink.fillStyle = 'rgba(0, 0, 0, 0.12)'; ink.fillRect(0, 0, 64, 128);                                                               // deepest in the middle of each press
+  const picture = new THREE.CanvasTexture(canvas);
+  picture.colorSpace = THREE.SRGBColorSpace;
+  return picture;
+})();
+const prints = Array.from({ length: 70 }, () => {
+  const print = new THREE.Mesh(new THREE.PlaneGeometry(0.13, 0.27), new THREE.MeshBasicMaterial({ map: printPicture, side: THREE.DoubleSide, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+  print.rotation.order = 'YXZ';
+  print.rotation.x = -Math.PI / 2;
+  print.visible = false;
+  print.renderOrder = 1;
+  scene.add(print);
+  return print;
+});
+let nextPrint = 0, strideLeft = 0, leftFoot = false, printFrom = null;
+const onSand = (x, z) => (x > seaParts.shoreX - 39.5 && x < seaParts.shoreX + 3 && Math.abs(z) < 350) || (x > 2300 && onJamaica(x, z, 1.0) && !onJamaica(x, z, 0.93));
+function updateFootprints(dt) {
+  for (const print of prints) {
+    if (!print.visible) continue;
+    print.userData.life -= dt * (print.userData.wet ? 4 : 1);
+    print.material.opacity = Math.min(0.9, print.userData.life / 12 * 0.9);
+    if (print.userData.life <= 0) print.visible = false;
+  }
+  const here = player.group.position;
+  const moved = printFrom ? Math.hypot(here.x - printFrom.x, here.z - printFrom.z) : 0, way = printFrom ? Math.atan2(here.x - printFrom.x, here.z - printFrom.z) : 0;
+  printFrom = { x: here.x, z: here.z };
+  if (driving || boating || !player.onGround || moved > 1 || moved < 0.001 || waterDepthAt(here) > 0.25 || ceilingAt(here) < Infinity || !onSand(here.x, here.z)) { strideLeft = 0.2; return; }
+  if ((strideLeft -= moved) > 0) return;
+  strideLeft = 0.62;
+  leftFoot = !leftFoot;
+  const print = prints[nextPrint++ % prints.length], side = leftFoot ? 0.1 : -0.1;
+  print.position.set(here.x + Math.cos(way) * side, Math.max(here.y, floorAt(here)) + 0.035, here.z - Math.sin(way) * side);
+  print.rotation.y = way + Math.PI + (leftFoot ? 0.14 : -0.14); // toes forward, turned out a little
+  print.scale.x = leftFoot ? -1 : 1;                             // (the picture is a right foot: a left one is its mirror image)
+  print.userData.life = 32;
+  print.userData.wet = here.x > seaParts.shoreX - 1.5 && here.x < 2300; // right at the water's edge the next wave takes it
+  print.visible = true;
 }
 
 // --- Football -----------------------------------------------------------------------------------------------
@@ -4596,6 +4653,7 @@ function step(dt) {
   updateIllness(dt);
   updateSmuggle();
   notePlace(dt);
+  updateFootprints(dt);
   updateBoarding(dt);
   updatePursuit(dt);
   updateStorm(dt);
@@ -4713,4 +4771,5 @@ renderer.setAnimationLoop(() => {
   for (let i = 0; i < repeats; i++) step(repeats > 1 ? 0.05 : dt);
   underwaterLook(dt);
   composer.render();
+  if (!loadedUp && player.bones && !testView.has('loading')) { loadedUp = true; const veil = document.getElementById('loading'); if (veil) { veil.classList.add('done'); setTimeout(() => veil.remove(), 1200); } } // the first real picture is up: away with the loading screen
 });
