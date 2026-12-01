@@ -1728,7 +1728,7 @@ function updateTalk(dt) {
     setTimeout(() => {
       for (let frame = 0; frame < Number(testView.get('sim')); frame++) step(1 / 30);
       const p = player.group.position;
-      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} prints ${prints.filter((one) => one.visible).length} (y ${prints[0].position.y.toFixed(3)} me ${player.group.position.y.toFixed(3)}) sand ${onSand(player.group.position.x, player.group.position.z)} ground ${player.onGround} hoops ${court.score} held ${!!court.held} ball ${court.balls[0].mesh.position.x.toFixed(1)},${court.balls[0].mesh.position.y.toFixed(1)},${court.balls[0].mesh.position.z.toFixed(1)} crew ${pursuit.crew ? pursuit.crew.length : "none"} jailed ${jailed > 0} pursuit ${pursuit.on ? Math.hypot(pursuit.car.position.x - player.group.position.x, pursuit.car.position.z - player.group.position.z).toFixed(0) + "m" : "no"} boarding ${boarding ? boarding.time.toFixed(1) : "no"} driving ${driving} football ${football.score.join("-")} ball ${(football.ball.position.x - football.cx).toFixed(1)},${(football.ball.position.z - football.cz).toFixed(1)} reports ${reports.map((one) => one.kind + ":" + one.npc.state + ":" + one.time.toFixed(0)).join(",") || "none"} people ${npcs.filter((one) => !one.away).length} twister ${twister.strength.toFixed(2)} wrecked ${airport.cottages.filter((one) => one.wrecked).length} flood ${floodLevel.toFixed(2)} building ${building ? building.built.toFixed(2) : "no"} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
+      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} prints ${prints.filter((one) => one.visible).length} (y ${prints[0].position.y.toFixed(3)} me ${player.group.position.y.toFixed(3)}) sand ${onSand(player.group.position.x, player.group.position.z)} ground ${player.onGround} cab ${cab ? cab.phase + " route " + (cab.route?.length ?? "-") + " " + Math.hypot(cabCar.group.position.x - player.group.position.x, cabCar.group.position.z - player.group.position.z).toFixed(0) + "m" : "none"} amb ${ambulance.visible ? Math.hypot(ambulance.position.x - player.group.position.x, ambulance.position.z - player.group.position.z).toFixed(0) + "m" : "no"} hoops ${court.score} held ${!!court.held} ball ${court.balls[0].mesh.position.x.toFixed(1)},${court.balls[0].mesh.position.y.toFixed(1)},${court.balls[0].mesh.position.z.toFixed(1)} crew ${pursuit.crew ? pursuit.crew.length : "none"} jailed ${jailed > 0} pursuit ${pursuit.on ? Math.hypot(pursuit.car.position.x - player.group.position.x, pursuit.car.position.z - player.group.position.z).toFixed(0) + "m" : "no"} boarding ${boarding ? boarding.time.toFixed(1) : "no"} driving ${driving} football ${football.score.join("-")} ball ${(football.ball.position.x - football.cx).toFixed(1)},${(football.ball.position.z - football.cz).toFixed(1)} reports ${reports.map((one) => one.kind + ":" + one.npc.state + ":" + one.time.toFixed(0)).join(",") || "none"} people ${npcs.filter((one) => !one.away).length} twister ${twister.strength.toFixed(2)} wrecked ${airport.cottages.filter((one) => one.wrecked).length} flood ${floodLevel.toFixed(2)} building ${building ? building.built.toFixed(2) : "no"} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
     }, 0);
   }
   if (chatOpen) { // while he is typing, nothing else happens, and they wait to hear it
@@ -3180,7 +3180,7 @@ function updatePursuit(dt) {
   const here = driving ? truck.group.position : player.group.position, spot = pursuit.car.position;
   const hunted = wanted > 0 && jailed <= 0 && !arresting && !downed && !trip && !(driving && truck.plane) && !boating && waterDepthAt(here) < 0.3;
   if (!pursuit.on) {
-    if (!hunted || (pursuit.wait -= dt) > 0) return;
+    if (!hunted || (pursuit.wait -= dt) > 0 || pursuit.car.userData.leaving) return;
     // It comes from behind him, from somewhere on dry land a little way off.
     for (let attempt = 0; attempt < 8; attempt++) {
       const angle = (driving ? truck.heading : player.group.rotation.y) + Math.PI + (Math.random() - 0.5) * 1.6, far = 50 + Math.random() * 25;
@@ -3190,6 +3190,7 @@ function updatePursuit(dt) {
       pushOut(probe, 1.4);
       spot.copy(probe);
       Object.assign(pursuit, { on: true, heading: angle + Math.PI, speed: 8, hold: 0, stuck: 0 });
+      stopArrival(pursuit.car);
       pursuit.car.visible = true;
       sfx('megaphone');
       return;
@@ -3201,7 +3202,7 @@ function updatePursuit(dt) {
   pursuit.lamps.forEach((lamp, i) => { lamp.visible = Math.floor(gameTime * 6) % 2 === i; });
   if (!hunted || far > 260) { // lost him, or he is in a cell: it goes away
     pursuit.speed = Math.max(0, pursuit.speed - 14 * dt);
-    if (!hunted && (far > 30 || wanted <= 0)) { pursuit.on = false; pursuit.car.visible = false; pursuit.wait = 6; return; }
+    if (!hunted && (far > 30 || wanted <= 0)) { pursuit.on = false; driveOff(pursuit.car); pursuit.wait = 9; return; }
     if (far > 260) { pursuit.on = false; pursuit.car.visible = false; pursuit.wait = 3; return; }
   } else {
     let turn = Math.atan2(dx, dz) - pursuit.heading;
@@ -3589,6 +3590,7 @@ function drawPhone() {
     <div style="display:flex;gap:6px;margin-top:8px">
       <div style="flex:1;padding:6px 4px;border-radius:9px;background:#7a1a12;text-align:center;font-size:12px"><b style="font-size:14px">A</b> · Ambulance</div>
       <div style="flex:1;padding:6px 4px;border-radius:9px;background:#1c3f8a;text-align:center;font-size:12px"><b style="font-size:14px">C</b> · Police</div>
+      <div style="flex:1;padding:6px 4px;border-radius:9px;background:#b58a12;text-align:center;font-size:12px"><b style="font-size:14px">Y</b> · Taxi</div>
     </div>
     <div style="font-size:18px;font-weight:bold;margin:8px 0 6px">Friends</div>${list}
     <div style="min-height:70px;margin-top:10px;padding:8px;background:#1b1f27;border-radius:10px;color:#ffe9a0">${phoneNote}</div>
@@ -3599,6 +3601,7 @@ function setPhone(open) {
   phoneOpen = open;
   phoneEl.style.display = open ? 'block' : 'none';
   call = null;
+  taxiMenu = null;
   if (open) { phoneNote = ''; sfx('click'); drawPhone(); }
 }
 const PHONE_LINES = ['Hey! Good to hear from you.', 'I am at the beach. Come down some time.', 'Did you hear? Somebody cracked the vault at Gator Bank.', 'Stay away from the Sharks. Bad news.',
@@ -3678,6 +3681,8 @@ function phoneKey(code) {
   }
   if (call && code === 'KeyH') { sfx('click'); return hangUp('Call ended.'); }
   if (call?.report) { if (code === 'Digit1' || code === 'Digit2') policeChoice(code === 'Digit1' ? 'wanted' : 'arrest'); return; }
+  if (taxiMenu) { const pick = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8'].indexOf(code); if (pick >= 0 && taxiMenu[pick]) orderTaxi(taxiMenu[pick]); else if (code === 'KeyH' || code === 'KeyY') { taxiMenu = null; phoneNote = ''; drawPhone(); } return; }
+  if (!call && code === 'KeyY') return taxiApp();
   if (!call && code === 'KeyA') return callAmbulance();
   if (!call && code === 'KeyC') return callPolice();
   const name = friends[['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9'].indexOf(code)];
@@ -3699,6 +3704,232 @@ function phoneKey(code) {
     } else call.lines.push([name, PHONE_LINES[Math.floor(Math.random() * PHONE_LINES.length)]]);
     showCall();
   }, 1500);
+}
+
+// --- Cars that arrive ------------------------------------------------------------------------------------------
+// The ambulance, the patrol car and a taxi are never just there: each one comes down the road, slows, and pulls
+// up where it is wanted; and afterwards it pulls away and drives off out of sight.
+const arrivals = [];
+// Where a car should pull up for somebody standing at `here`, and which way it will be facing.
+function kerbSpot(here, facing, off = 4) {
+  const inMiami = here.x > 150 && here.x < 915 && here.z > -9.5 && here.z < 0.5; // on the main street: it comes along the road
+  const heading = inMiami ? Math.PI / 2 : facing, side = heading + Math.PI / 2;
+  const at = new THREE.Vector3(here.x + Math.sin(side) * off, 0, here.z + Math.cos(side) * off);
+  if (inMiami) at.set(here.x + 2.5, 0, THREE.MathUtils.clamp(here.z + (here.z > -4.5 ? -2.6 : 2.6), -6.8, -2.2));
+  at.y = Math.max(0, floorAt(at)) + 0.03;
+  return { at, heading };
+}
+function driveIn(group, to, heading, onArrive, from = 55) {
+  for (let i = arrivals.length - 1; i >= 0; i--) if (arrivals[i].group === group) arrivals.splice(i, 1);
+  group.position.set(to.x - Math.sin(heading) * from, to.y, to.z - Math.cos(heading) * from);
+  group.rotation.y = heading;
+  group.visible = true;
+  group.userData.leaving = false;
+  arrivals.push({ group, to: to.clone(), heading, left: from, onArrive, speed: 15 });
+}
+function stopArrival(group) {
+  for (let i = arrivals.length - 1; i >= 0; i--) if (arrivals[i].group === group) arrivals.splice(i, 1);
+  group.userData.leaving = false;
+}
+function driveOff(group, onGone) {
+  if (!group.visible || group.userData.leaving) return;
+  stopArrival(group);
+  group.userData.leaving = true;
+  const at = group.position, onStreet = at.x > 140 && at.x < 940 && at.z > -10 && at.z < 1;
+  // On Miami's main street it goes off along the road, and always away from the beach end if it is near it.
+  const heading = onStreet ? (at.x > 780 || Math.sin(group.rotation.y) < 0 ? -Math.PI / 2 : Math.PI / 2) : group.rotation.y;
+  arrivals.push({ group, heading, left: -1, gone: 0, speed: 0, onGone });
+}
+function updateArrivals(dt) {
+  for (let i = arrivals.length - 1; i >= 0; i--) {
+    const one = arrivals[i], spot = one.group.position;
+    if (one.left >= 0) { // coming: fast at first, braking over the last few metres
+      one.speed = Math.min(15, Math.max(1.2, one.left * 1.6));
+      const step = Math.min(one.left, one.speed * dt);
+      one.left -= step;
+      spot.x += Math.sin(one.heading) * step; spot.z += Math.cos(one.heading) * step;
+      spot.y = Math.max(0, floorAt(spot)) + 0.03;
+      if (one.left <= 0.01) { spot.copy(one.to); arrivals.splice(i, 1); one.onArrive?.(); }
+    } else {             // going: pulls away, and is gone once it is well down the road
+      one.speed = Math.min(16, one.speed + 7 * dt);
+      one.gone += one.speed * dt;
+      let turn = one.heading - one.group.rotation.y;
+      turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+      one.group.rotation.y += THREE.MathUtils.clamp(turn, -1.8 * dt, 1.8 * dt);                     // (it swings round to the way it is going)
+      const wasX = spot.x, wasZ = spot.z;
+      spot.x += Math.sin(one.group.rotation.y) * one.speed * dt; spot.z += Math.cos(one.group.rotation.y) * one.speed * dt;
+      if (waterDepthAt(spot) > 0 || (spot.x > 928 && spot.x < 2300)) { spot.x = wasX; spot.z = wasZ; one.heading += Math.PI; one.speed = 2; } // never onto the beach or into the sea: it turns round
+      spot.y = Math.max(0, floorAt(spot)) + 0.03;
+      // It is only taken away once it is a long way off, or well away and out of his sight: never while he is watching it.
+      const away = Math.hypot(spot.x - camera.position.x, spot.z - camera.position.z), ahead = (spot.x - camera.position.x) * aimDir.x + (spot.z - camera.position.z) * aimDir.z;
+      if (away > 190 || (away > 70 && ahead < 0) || one.gone > 700) { one.group.visible = false; one.group.userData.leaving = false; arrivals.splice(i, 1); one.onGone?.(); }
+    }
+  }
+}
+
+// --- The taxi app -----------------------------------------------------------------------------------------------
+// Y on the phone. Pick where you want to go; a taxi drives up; walk to it and it takes you there for a fare.
+const cabCar = buildCar(renderer, 'taxi', 0xf2c21e);
+cabCar.group.visible = false;
+scene.add(cabCar.group);
+let taxiMenu = null, cab = null;
+const TAXI_STOPS = [
+  { land: 'main', name: 'Palm Ave (your old house)', x: 10, z: -8.6, car: [7, -6.3, Math.PI / 2] },
+  { land: 'main', name: 'West end of Miami', x: 250, z: -8.6, car: [247, -6.3, Math.PI / 2] },
+  { land: 'main', name: 'Miami Airport', x: 418, z: 80, car: [414.5, 78, 0] },
+  { land: 'main', name: 'Hospital', x: 504, z: 0.6, car: [507, -2.4, -Math.PI / 2] },
+  { land: 'main', name: 'Lucky Palm Casino', x: 556, z: 0.6, car: [559, -2.4, -Math.PI / 2] },
+  { land: 'main', name: 'Brew St (garage, barber, police)', x: 630, z: -8.6, car: [633, -6.3, Math.PI / 2] },
+  { land: 'main', name: 'Mirage nightclub', x: 806, z: -8.6, car: [803, -6.3, Math.PI / 2] },
+  { land: 'main', name: 'The beach', x: 915, z: -8.6, car: [912, -6.3, Math.PI / 2] },
+  { land: 'jamaica', name: 'Kingston, Main Street', x: 3123, z: -53, car: [3120, -56, Math.PI / 2] },
+  { land: 'jamaica', name: 'The airstrip houses', x: 2850, z: -90, car: [2847, -92.6, Math.PI / 2] },
+  { land: 'jamaica', name: 'West end (beach bar and your hut)', x: 2708, z: -90, car: [2711, -92.6, -Math.PI / 2] },
+  { land: 'cuba', name: 'La Habana, the plaza', x: 2676, z: -915.5, car: [2673, -918.5, Math.PI / 2] },
+  { land: 'cuba', name: 'Cuba airstrip', x: 2753.5, z: -872, car: [2751, -875, 0] },
+];
+const landHere = () => (player.group.position.x < 1500 ? 'main' : player.group.position.z < -500 ? 'cuba' : 'jamaica');
+const taxiFare = (stop) => 5 + Math.round(Math.hypot(stop.x - player.group.position.x, stop.z - player.group.position.z) / 40);
+function taxiApp() {
+  sfx('click');
+  if (cab) { phoneNote = '<b>Taxi:</b> "Your cab is already on its way."'; return drawPhone(); }
+  if (wanted > 0) { phoneNote = '<b>Taxi:</b> "Police are all over you, pal. Call back when they are not."'; return drawPhone(); }
+  if (driving || boating || trip) { phoneNote = '<b>Taxi:</b> "You are already in something. Get out first."'; return drawPhone(); }
+  taxiMenu = TAXI_STOPS.filter((stop) => stop.land === landHere() && Math.hypot(stop.x - player.group.position.x, stop.z - player.group.position.z) > 30);
+  phoneNote = '<div style="font-size:11px;color:#ffd75a;margin-bottom:4px">GATOR CABS · where to?</div>' + taxiMenu.map((stop, i) => `<div style="display:flex;gap:8px;margin:2px 0"><b style="color:#5fc8f0">${i + 1}</b><span style="flex:1">${stop.name}</span><span>G$ ${taxiFare(stop)}</span></div>`).join('') + '<div style="font-size:11px;opacity:0.7;margin-top:4px">Press a number · H to cancel</div>';
+  drawPhone();
+}
+function orderTaxi(stop) {
+  const fare = taxiFare(stop);
+  taxiMenu = null;
+  if (money + bank < fare) { sfx('error'); phoneNote = `<b>Taxi:</b> "That is G$ ${fare}, and you have not got it."`; return drawPhone(); }
+  const here = player.group.position, spot = kerbSpot(here, player.group.rotation.y, 3.4);
+  if (npcs.makeSitter && !cabCar.people?.length) seatPeople(cabCar, 1, [], () => npcs.makeSitter(4));
+  cab = { phase: 'coming', stop, fare, wait: 0 };
+  driveIn(cabCar.group, spot.at, spot.heading, () => { if (cab) { cab.phase = 'waiting'; sfx('horn'); toast('Your taxi is here. Walk up to it and you will get in.'); } });
+  phoneNote = `<b>Taxi:</b> "${stop.name}, G$ ${fare}. A cab is on its way: stay where you are."`;
+  drawPhone();
+}
+// The roads a taxi keeps to: Miami's main street (with the lane up to the airport), Jamaica's road, and Cuba's.
+const TAXI_ROADS = {
+  main: [[-300, -4.5], [932, -4.5]],
+  jamaica: [[3234, -55], [2940, -55], [2940, -92], [2702, -92]],
+  cuba: [[2601, -918], [2751, -918], [2751, -838]],
+};
+// The way from where the cab is to a stop: out to the road, along it (round its corners), and in to the kerb.
+function taxiRoute(from, stop) {
+  const line = TAXI_ROADS[stop.land], along = (x, z) => { // the nearest place on the road: [how far along it, x, z]
+    let best = null, run = 0;
+    for (let i = 0; i < line.length - 1; i++) {
+      const [ax, az] = line[i], [bx, bz] = line[i + 1], long = Math.hypot(bx - ax, bz - az), t = THREE.MathUtils.clamp(((x - ax) * (bx - ax) + (z - az) * (bz - az)) / (long * long), 0, 1);
+      const px = ax + (bx - ax) * t, pz = az + (bz - az) * t, off = Math.hypot(px - x, pz - z);
+      if (!best || off < best.off) best = { off, s: run + t * long, x: px, z: pz };
+      run += long;
+    }
+    return best;
+  };
+  const [cx, cz] = stop.car, airport = stop.land === 'main' && cz > 20, fromAirport = stop.land === 'main' && from.z > 20;
+  const a = along(fromAirport ? 416 : from.x, fromAirport ? -4.5 : from.z), b = along(airport ? 416 : cx, airport ? -4.5 : cz), route = [];
+  const lane = stop.land === 'main' ? (b.s > a.s ? -1.9 : 1.9) : 0; // (on the main street it keeps to its own side of the road)
+  if (fromAirport) route.push([416, from.z]);
+  route.push([a.x, a.z + lane]);
+  let run = 0;
+  const corners = [];
+  for (let i = 0; i < line.length - 1; i++) { run += Math.hypot(line[i + 1][0] - line[i][0], line[i + 1][1] - line[i][1]); if (i < line.length - 2) corners.push([run, line[i + 1]]); }
+  for (const [s, corner] of b.s > a.s ? corners : corners.slice().reverse()) if (s > Math.min(a.s, b.s) && s < Math.max(a.s, b.s)) route.push([corner[0], corner[1]]);
+  route.push([b.x, b.z + lane]);
+  if (airport) route.push([416, cz - 6]);
+  route.push([cx, cz]);
+  return route;
+}
+function updateTaxi(dt) {
+  if (testView.has('taxi') && !updateTaxi.tried && player.bones) { updateTaxi.tried = true; taxiMenu = TAXI_STOPS.filter((stop) => stop.land === landHere()); orderTaxi(taxiMenu[Number(testView.get('taxi')) || 0]); } // ?taxi=6 orders one
+  if (!cab) return;
+  const here = player.group.position, far = Math.hypot(here.x - cabCar.group.position.x, here.z - cabCar.group.position.z);
+  if (cab.phase === 'waiting') {
+    cab.wait += dt;
+    if (far < (testView.has('taxi') ? 6 : 3.2) && !driving && !boating && !downed && jailed <= 0) { // in he gets, and off it goes
+      cab.phase = 'riding';
+      cab.route = taxiRoute(cabCar.group.position, cab.stop);
+      cab.speed = 0;
+      player.group.visible = false;
+      gun.equipped = false;
+      sfx('door');
+      if (npcs.makeSitter) seatPeople(cabCar, 2, [undefined, { hat: 0x1f2a1a }], (n) => npcs.makeSitter(n ? 0 : 4, n ? { passenger: true, hat: 0x1f2a1a } : {})); // he is seen in the passenger seat
+      toast(`"${cab.stop.name}? Right you are." The meter starts running.`);
+    } else if (cab.wait > 45 || wanted > 0) { toast('The taxi gives up waiting and drives off.'); cab.phase = 'leaving'; driveOff(cabCar.group, () => { cab = null; }); }
+  }
+  if (cab.phase === 'riding') {
+    // Along the roads to where he asked for: it speeds up on the straights, slows for the corners, and pulls up at the kerb.
+    const car = cabCar.group, spot = car.position, [tx, tz] = cab.route[0], dx = tx - spot.x, dz = tz - spot.z, left = Math.hypot(dx, dz), last = cab.route.length === 1;
+    let turn = Math.atan2(dx, dz) - car.rotation.y;
+    turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+    car.rotation.y += THREE.MathUtils.clamp(turn, -2.4 * dt, 2.4 * dt);
+    const want = Math.min(testView.has('taxi') ? 60 : 19, Math.abs(turn) > 0.5 ? 5 : 19, last ? 2 + left * 1.5 : 8 + left);
+    cab.speed += THREE.MathUtils.clamp(want - cab.speed, -16 * dt, 7 * dt);
+    const step = Math.min(left, cab.speed * dt);
+    spot.x += Math.sin(car.rotation.y) * step; spot.z += Math.cos(car.rotation.y) * step;
+    spot.y = Math.max(0, floorAt(spot)) + 0.03;
+    for (const wheel of cabCar.spinners || []) wheel.rotation.x += step / 0.33;
+    here.set(spot.x, spot.y, spot.z);                     // (the camera goes with the cab)
+    player.group.rotation.y = car.rotation.y;
+    player.group.visible = false;
+    if (left < (last ? 0.4 : 3)) cab.route.shift();
+    if (!cab.route.length) {
+      {
+        const there = cab;
+        const { stop, fare } = there, [, , heading] = stop.car;
+        if (money >= fare) money -= fare; else { bank -= fare - money; money = 0; }
+        cabCar.group.rotation.y = heading;
+        if (npcs.makeSitter) seatPeople(cabCar, 1, [], () => npcs.makeSitter(4));
+        here.set(stop.x, 0, stop.z);
+        here.y = floorAt(here);
+        player.group.visible = true;
+        fadeEl.style.opacity = 0;
+        sfx('door'); sfx('coin');
+        showMoney(); persist();
+        toast(`${stop.name}. "That is G$ ${fare}. Mind how you go."`);
+        cab.phase = 'leaving';
+        setTimeout(() => driveOff(cabCar.group, () => { cab = null; }), 900);
+      }
+    }
+  }
+}
+
+// --- Electric scooters ---------------------------------------------------------------------------------------
+// Standing about on Miami's pavements, free for anybody to ride. F to step on; W goes, with a quiet whirr.
+function buildScooter(colour) {
+  const group = new THREE.Group(), flat = (color, roughness = 0.5, metalness = 0.3) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
+  group.rotation.order = 'YXZ';
+  const add = (geometry, material, x, y, z) => { const mesh = new THREE.Mesh(geometry, material); mesh.position.set(x, y, z); mesh.castShadow = true; group.add(mesh); return mesh; };
+  add(new THREE.BoxGeometry(0.16, 0.045, 0.62), flat(0x1b1c1e, 0.8, 0), 0, 0.13, -0.05);                  // the deck
+  add(new THREE.BoxGeometry(0.14, 0.02, 0.5), flat(colour), 0, 0.163, -0.05);                              // its coloured grip
+  const spinners = [0.42, -0.42].map((z) => { const wheel = add(new THREE.CylinderGeometry(0.1, 0.1, 0.05, 16), flat(0x111112, 0.9, 0), 0, 0.1, z); wheel.rotation.z = Math.PI / 2; return wheel; });
+  const stem = add(new THREE.CylinderGeometry(0.02, 0.022, 1.0, 8), flat(0xcfd2d6, 0.3, 0.8), 0, 0.6, 0.36);
+  stem.rotation.x = -0.16;
+  add(new THREE.BoxGeometry(0.46, 0.03, 0.03), flat(0x1b1c1e, 0.7, 0), 0, 1.09, 0.28);                     // handlebar
+  add(new THREE.BoxGeometry(0.08, 0.05, 0.03), new THREE.MeshBasicMaterial({ color: 0x6fe8ff }), 0, 1.03, 0.3); // the little screen
+  add(new THREE.BoxGeometry(0.05, 0.03, 0.02), new THREE.MeshBasicMaterial({ color: 0xfff6d8 }), 0, 0.82, 0.37); // headlight
+  add(new THREE.BoxGeometry(0.1, 0.02, 0.2), flat(colour), 0, 0.2, -0.42);                                 // the mudguard over the back wheel
+  return { group, spinners, steerers: [] };
+}
+const addScooters = () => [[668, -10.2, 0x3fe0d8], [751, 1.3, 0xff8a1e], [562, -10.2, 0x8a4fff], [884, 1.3, 0x3fe05a], [300, 1.3, 0xffd21a], [14, -3.2, 0x3fa8ff]].forEach(([x, z, colour]) => {
+  const scooter = Object.assign(buildScooter(colour), { name: 'electric scooter', heading: Math.PI / 2, speed: 0, steer: 0, engine: null, topSpeed: 11, reach: 2.2, bike: true, scooter: true, own: true });
+  scooter.group.position.set(x, 0.1, z);
+  scooter.group.position.y = Math.max(0, floorAt(scooter.group.position));
+  scooter.group.rotation.y = Math.PI / 2;
+  scene.add(scooter.group);
+  vehicles.push(scooter);
+});
+function updateScooters() {
+  // He is seen standing on whichever one he is riding.
+  for (const one of vehicles) {
+    if (!one.scooter) continue;
+    const riding = driving && truck === one;
+    if (riding && !one.rider && npcs.makeStander) { one.rider = npcs.makeStander(0x1f2a1a); one.rider.position.set(0, 0.17, -0.08); one.group.add(one.rider); }
+    if (!riding && one.rider) { one.group.remove(one.rider); one.rider = null; }
+    if (riding && one.rider) player.group.visible = false; // (it is the figure on the scooter that is seen, not him as well)
+  }
 }
 
 // --- Emergency calls ------------------------------------------------------------------------------------
@@ -3747,6 +3978,7 @@ function policeChoice(kind) {
   line.report = null;
   showCall();
   reports.push({ npc: who, kind, time: 0, name: who.name || 'the suspect', step: 0 });
+  if (kind === 'arrest') parkPatrolCar(who);
   setTimeout(() => { if (call === line) hangUp('The police are on their way.'); }, 2500);
 }
 // Things going on in the street, whether he has anything to do with them or not: every so often somebody
@@ -3757,13 +3989,13 @@ scene.add(streetCar);
 let sceneWait = 20;
 function parkPatrolCar(who) {
   const at = who.group.position, side = who.group.rotation.y + Math.PI / 2;
-  streetCar.position.set(at.x + Math.sin(side) * 3.2, Math.max(0, at.y) + 0.02, at.z + Math.cos(side) * 3.2);
-  streetCar.rotation.y = who.group.rotation.y;
-  streetCar.visible = true;
+  const spot = kerbSpot(at, who.group.rotation.y, 3.2);
+  driveIn(streetCar, spot.at, spot.heading, () => sfx('megaphone'));
   streetCar.userData.for = who;
+  streetCar.userData.gone = 0;
 }
 function updateStreetLife(dt) {
-  if (streetCar.visible && !reports.some((one) => one.npc === streetCar.userData.for)) { streetCar.userData.gone = (streetCar.userData.gone || 0) + dt; if (streetCar.userData.gone > 2.5) { streetCar.visible = false; streetCar.userData.gone = 0; } } // it drives off once they are in the back
+  if (streetCar.visible && !streetCar.userData.leaving && !reports.some((one) => one.npc === streetCar.userData.for)) { streetCar.userData.gone = (streetCar.userData.gone || 0) + dt; if (streetCar.userData.gone > 2.5) { streetCar.userData.gone = 0; driveOff(streetCar); } } // it drives off once they are in the back
   if ((sceneWait -= dt) > 0 && !(testView.has('scene') && !updateStreetLife.shown)) return;
   sceneWait = 30 + Math.random() * 40;
   if (storm > 0.3 || jailed > 0 || trip || wanted > 0 || downed || race) return;
@@ -3773,9 +4005,9 @@ function updateStreetLife(dt) {
   updateStreetLife.shown = true;
   const who = about[Math.floor(Math.random() * about.length)], name = who.name || 'somebody', roll = testView.has('scene') ? { arrest: 0, chase: 0.6, row: 0.9 }[testView.get('scene')] ?? 0 : Math.random();
   if (roll < 0.5) { // an arrest
-    reports.push({ npc: who, kind: 'arrest', time: 3, name, step: 0 });
+    reports.push({ npc: who, kind: 'arrest', time: 0, name, step: 0 });
+    who.state = 'idle'; who.timer = 8; // (he has seen it coming, and stops)
     parkPatrolCar(who);
-    sfx('megaphone');
   } else if (roll < 0.8) { // a chase
     reports.push({ npc: who, kind: 'wanted', time: 1.4, name, step: 0 });
     sfx('megaphone');
@@ -3793,13 +4025,16 @@ function updateEmergency(dt) {
   if (rescue) {
     rescue.time += dt;
     for (const [i, lamp] of ambulance.userData.lamps.entries()) lamp.visible = Math.floor(rescue.time * 5) % 2 === i;
-    if (!rescue.came && rescue.time > (testView.has('ambulance') ? 0.5 : 5)) {
+    if (!rescue.sent && rescue.time > (testView.has('ambulance') ? 0.3 : 1.5)) { // here it comes, lights going
+      rescue.sent = true;
+      const spot = kerbSpot(player.group.position, player.group.rotation.y);
+      driveIn(ambulance, spot.at, spot.heading, () => { if (rescue) rescue.arrived = true; });
+      sfx('megaphone');
+    }
+    if (!rescue.came && rescue.arrived) {
       rescue.came = true;
-      if (driving || boating || trip || jailed > 0 || downed || wanted > 0) { rescue = null; toast('The ambulance could not get to you.'); return; }
-      const here = player.group.position, side = player.group.rotation.y + Math.PI / 2;
-      ambulance.position.set(here.x + Math.sin(side) * 4, Math.max(here.y, 0) + 0.03, here.z + Math.cos(side) * 4);
-      ambulance.rotation.y = player.group.rotation.y;
-      ambulance.visible = true;
+      if (driving || boating || trip || jailed > 0 || downed || wanted > 0) { rescue = null; driveOff(ambulance); toast('The ambulance could not get to you.'); return; }
+      const here = player.group.position;
       sfx('megaphone'); setTimeout(() => sfx('megaphone'), 500);
       toast('The ambulance pulls up beside you. The crew help you into the back.');
       setTimeout(() => { fadeEl.style.opacity = 1; }, testView.has('ambulance') ? 99999 : 2200);
@@ -4014,6 +4249,7 @@ const homeTruck = Object.assign(createTruck(scene, renderer, truckStart[0], truc
 // Other people's cars, parked about the place. They drive like the truck, but taking one is theft.
 const vehicles = [homeTruck, ...createCars(scene, renderer), ...airport.planes, ...cuba.cars];
 for (const one of vehicles) one.start = { x: one.group.position.x, y: one.group.position.y, z: one.group.position.z, heading: one.heading ?? one.group.rotation.y }; // where each one lives
+addScooters();
 // The patrol cars outside both police stations can be taken too.
 for (const station of [policeStation, miamiPD]) for (const { car, block } of station.userData.cars) {
   scene.attach(car); // lift it out of the station so it can drive away
@@ -4135,6 +4371,7 @@ function updateBoarding(dt) {
 }
 function toggleDriving() {
   const here = player.group.position;
+  if (cab?.phase === 'riding') return; // a passenger stays in his seat
   if (trip) return; // a passenger stays in his seat
   if (!driving && !boating) jackTraffic();
   if (!driving && !boating) jackIsland();                   // a car stopped in the road can be taken off its driver
@@ -4876,6 +5113,9 @@ function step(dt) {
   updateIllness(dt);
   updateSmuggle();
   notePlace(dt);
+  updateArrivals(dt);
+  updateTaxi(dt);
+  updateScooters();
   updateHoops(dt);
   updateDrains(dt);
   updateFootprints(dt);

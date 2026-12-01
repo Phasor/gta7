@@ -171,8 +171,13 @@ export function updateTruck(truck, input, dt, halfMap) {
 
   if (truck.engine) { // the engine note rises with speed
     const now = truck.engine.context.currentTime;
-    truck.engine.tone.frequency.setTargetAtTime(48 + Math.abs(truck.speed) * 5 + (input.throttle ? 14 : 0), now, 0.1);
-    truck.engine.volume.gain.setTargetAtTime(input.throttle ? 0.09 : 0.055, now, 0.15);
+    if (truck.scooter) { // an electric motor: silent standing still, a rising whirr as it goes
+      truck.engine.tone.frequency.setTargetAtTime(240 + Math.abs(truck.speed) * 70, now, 0.08);
+      truck.engine.volume.gain.setTargetAtTime(Math.min(0.05, Math.abs(truck.speed) * 0.007) * (input.throttle ? 1 : 0.6), now, 0.1);
+    } else {
+      truck.engine.tone.frequency.setTargetAtTime(48 + Math.abs(truck.speed) * 5 + (input.throttle ? 14 : 0), now, 0.1);
+      truck.engine.volume.gain.setTargetAtTime(input.throttle ? 0.09 : 0.055, now, 0.15);
+    }
   }
 }
 
@@ -182,13 +187,13 @@ export function setEngine(truck, running) {
     if (running && !truck.engine) {
       const context = new AudioContext();
       const tone = context.createOscillator();
-      tone.type = 'sawtooth';
-      tone.frequency.value = 48;
+      tone.type = truck.scooter ? 'triangle' : 'sawtooth';
+      tone.frequency.value = truck.scooter ? 240 : 48;
       const muffle = context.createBiquadFilter();
       muffle.type = 'lowpass';
-      muffle.frequency.value = 320;
+      muffle.frequency.value = truck.scooter ? 2600 : 320;
       const volume = context.createGain();
-      volume.gain.value = 0.055;
+      volume.gain.value = truck.scooter ? 0 : 0.055;
       tone.connect(muffle).connect(volume).connect(context.destination);
       tone.start();
       truck.engine = { context, tone, volume };

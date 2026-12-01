@@ -247,6 +247,25 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       return model;
     };
 
+    // Somebody standing on a scooter: upright, hands out on the bars. hat: a brimmed hat (the player's own).
+    npcs.makeStander = (hat = null) => {
+      const model = cloneSkinned(kinds.man.scene);
+      model.traverse((part) => { if (part.isMesh) part.frustumCulled = false; });
+      new THREE.AnimationMixer(model).clipAction(kinds.man.clips[0]).play().getMixer().update(0);
+      for (const side of ['Left', 'Right']) {
+        model.updateMatrixWorld(true);
+        const arm = model.getObjectByName(`${side}Arm`);
+        if (arm) { turnBoneBy(arm, swing.setFromAxisAngle(axis.set(0, 1, 0), (side === 'Left' ? -1 : 1) * 1.2)); model.updateMatrixWorld(true); turnBoneBy(arm, swing.setFromAxisAngle(axis.set(1, 0, 0), 0.55)); }
+      }
+      if (hat) {
+        const felt = new THREE.MeshStandardMaterial({ color: hat, roughness: 0.85 }), head = model.getObjectByName('Head');
+        const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.112, 0.1, 14), felt), brim = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.175, 0.014, 16), felt);
+        crown.position.y = 0.21; brim.position.y = 0.165;
+        head?.add(crown, brim);
+      }
+      return model;
+    };
+
     npcs.cashiers = [];
     for (const cashierSpot of cashierSpots || []) {
       const base = cashierSpot.woman ? woman : man;
