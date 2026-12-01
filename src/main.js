@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { createPlayer, updatePlayer, crouchDrop, knockDown, sitPlayer, SIT_DROP, HIP_HEIGHT } from './player.js';
 import { PALETTE, createSky, createComposer } from './look.js';
-import { createGrass, updateGrass, daylight } from './grass.js';
+import { createGrass, updateGrass, daylight, clearings } from './grass.js';
 import { addDirt } from './terrain.js';
 import { createHouse, updateHouse, toggleFridge, nearFridge, swayPalms, nearPalm } from './house.js';
 import { createIguanas, updateIguanas, findIguanaHit, killIguana, collectIguana } from './iguana.js';
@@ -24,7 +24,8 @@ import { createGym, updateGym, stationNear, TRAINING } from './gym.js';
 import { createLake, updateLake, boatNear, landingSpot, SEAT } from './lake.js';
 import { createAlligators, updateAlligators } from './alligator.js';
 import { createTruck, updateTruck, setEngine } from './truck.js';
-import { createCars, buildCar } from './cars.js';
+import { createCars, buildCar, seatPeople, clearPeople } from './cars.js';
+import { createCourt, updateCourt } from './basketball.js';
 import { createSeaLife, updateSeaLife } from './sealife.js';
 import { createBank, setVaultDoor, VAULT_PEOPLE, portrait } from './bank.js';
 import { createDogs, updateDogs, findDogHit, dogNear, hurtDog, patDog } from './dogs.js';
@@ -36,7 +37,7 @@ import { createFootball, updateFootball } from './football.js';
 import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
 import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind, sea as seaNow, swellAt, pushOut } from './world.js';
-import { createGun, updateGun, fireGun, createDisplayGun, setWeapon, emitSmoke, emitBloodMist } from './gun.js';
+import { createGun, updateGun, fireGun, createDisplayGun, setWeapon, emitSmoke, emitBloodMist, emitSteam } from './gun.js';
 import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug, arrestNpc, scareNpc } from './npc.js';
 
 const MAP_SIZE = 2800;    // playable area, metres along each side (big enough to reach the city)
@@ -741,6 +742,11 @@ const nearestStation = () => (player.group.position.x > 2300 && player.group.pos
 // level: how serious it is. An ordinary crime is one star, killing somebody two, killing an officer or cracking the vault three.
 // Every further crime while he is already wanted adds a star, up to six. At six, every officer shoots on sight.
 let lastCrimeAt = -99;
+// Bad people: gang members, muggers, anybody the police already want, and anybody who is attacking him.
+// Hurting or killing one of them is not a crime: it is self-defence, or doing the police a favour.
+function isBad(who) {
+  return !!who && !who.officer && (!!who.gang || !!who.armed || who.state === 'mug' || who.state === 'chase' || who.state === 'strike' || reports.some((one) => one.npc === who && one.kind === 'wanted'));
+}
 function commitCrime(level = 1) {
   if (jailed > 0 || arresting) return;
   if (wanted <= 0) toast('That is a crime! The police are coming for you.');
@@ -1380,7 +1386,7 @@ function updateStrangle(dt, input) {
   if (!grip && holding && grabbable) {
     grip = { victim: grabbable, time: 0, spot: new THREE.Vector3() };
     gun.equipped = false;
-    if (!grip.victim.gang) commitCrime();
+    if (!isBad(grip.victim)) commitCrime();
   }
   if (grip) {
     const there = grip.victim.group.position;
@@ -1591,7 +1597,7 @@ function landBlow(target, damage, shove) {
   bloody(target);
   if (!knockedOut && shove) { target.group.position.x += Math.sin(facing) * shove; target.group.position.z += Math.cos(facing) * shove; }
   if (knockedOut && !inRing(target)) dropCash(target.group.position, target.gang ? [10, 20, 50][Math.floor(Math.random() * 3)] : undefined);
-  if (!target.gang && !inRing(target)) commitCrime();
+  if (!isBad(target) && !inRing(target)) commitCrime();
 }
 function updateMelee(dt, input) {
   if (ill.leg) { input.sprint = false; input.jump = false; }                                              // a broken leg: no running, no jumping
@@ -1606,6 +1612,8 @@ function updateMelee(dt, input) {
     if (!kickLanded && t >= 0.42) {
       kickLanded = true;
       const target = meleeTarget(2.0), mutt = target ? null : dogNear(dogs, player.group.position, 1.7);
+      const pane = target || mutt ? null : screenInReach();
+      if (pane) { hitScreen(pane); playStrike('punch'); }
       if (target) landBlow(target, 35, 1.0);
       else if (mutt) { hurtDog(mutt, 30); playStrike('punch'); if (!mutt.breed.hostile) commitCrime(); } // a boot for a dog that is on him
     }
@@ -1720,7 +1728,7 @@ function updateTalk(dt) {
     setTimeout(() => {
       for (let frame = 0; frame < Number(testView.get('sim')); frame++) step(1 / 30);
       const p = player.group.position;
-      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} prints ${prints.filter((one) => one.visible).length} (y ${prints[0].position.y.toFixed(3)} me ${player.group.position.y.toFixed(3)}) sand ${onSand(player.group.position.x, player.group.position.z)} ground ${player.onGround} pursuit ${pursuit.on ? Math.hypot(pursuit.car.position.x - player.group.position.x, pursuit.car.position.z - player.group.position.z).toFixed(0) + "m" : "no"} boarding ${boarding ? boarding.time.toFixed(1) : "no"} driving ${driving} football ${football.score.join("-")} ball ${(football.ball.position.x - football.cx).toFixed(1)},${(football.ball.position.z - football.cz).toFixed(1)} reports ${reports.map((one) => one.kind + ":" + one.npc.state + ":" + one.time.toFixed(0)).join(",") || "none"} people ${npcs.filter((one) => !one.away).length} twister ${twister.strength.toFixed(2)} wrecked ${airport.cottages.filter((one) => one.wrecked).length} flood ${floodLevel.toFixed(2)} building ${building ? building.built.toFixed(2) : "no"} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
+      console.log(`TEST sim: cam y ${camera.position.y.toFixed(1)} at ${p.x.toFixed(0)},${p.y.toFixed(1)},${p.z.toFixed(0)} trip ${trip ? trip.time.toFixed(0) : 'no'} plane ${driving && truck.plane ? `speed ${truck.speed.toFixed(0)} alt ${truck.group.position.y.toFixed(0)}` : 'no'} liner ${airport.liner.phase} traffic ${traffic.filter((car) => car.active).length} dents ${truck.dents || 0} bites ${bites} swarm ${swarm.toFixed(0)} spray ${sprayed.toFixed(0)} prints ${prints.filter((one) => one.visible).length} (y ${prints[0].position.y.toFixed(3)} me ${player.group.position.y.toFixed(3)}) sand ${onSand(player.group.position.x, player.group.position.z)} ground ${player.onGround} hoops ${court.score} held ${!!court.held} ball ${court.balls[0].mesh.position.x.toFixed(1)},${court.balls[0].mesh.position.y.toFixed(1)},${court.balls[0].mesh.position.z.toFixed(1)} crew ${pursuit.crew ? pursuit.crew.length : "none"} jailed ${jailed > 0} pursuit ${pursuit.on ? Math.hypot(pursuit.car.position.x - player.group.position.x, pursuit.car.position.z - player.group.position.z).toFixed(0) + "m" : "no"} boarding ${boarding ? boarding.time.toFixed(1) : "no"} driving ${driving} football ${football.score.join("-")} ball ${(football.ball.position.x - football.cx).toFixed(1)},${(football.ball.position.z - football.cz).toFixed(1)} reports ${reports.map((one) => one.kind + ":" + one.npc.state + ":" + one.time.toFixed(0)).join(",") || "none"} people ${npcs.filter((one) => !one.away).length} twister ${twister.strength.toFixed(2)} wrecked ${airport.cottages.filter((one) => one.wrecked).length} flood ${floodLevel.toFixed(2)} building ${building ? building.built.toFixed(2) : "no"} chats ${npcs.filter((one) => one.chat).length} jungle ${player.group.position.x > 2300 && terrainAt(player.group.position.x, player.group.position.z) > 1.3} sea rough ${seaNow.rough.toFixed(2)} swell ${swellAt(player.group.position.x, player.group.position.z).toFixed(2)} rip ${!!updateBeach.inRip} radio ${radioState()} boat ${boating ? `speed ${boating.speed.toFixed(0)}` : 'no'} mug ${mug ? mug.phase : "no"} laps ${training.laps} fit ${player.fit} race ${race ? `${race.phase} ${race.metres.toFixed(0)}m` : "no"} gold ${training.gold} J$${Math.round(jmoney)} storm ${storm.toFixed(2)} day ${day} ill ${JSON.stringify(ill)} slow ${player.slow} health ${Math.round(health)} stars ${stars} resisting ${resisting} cash ${money} downed ${downed} trouble ${!!seaTrouble} flag ${flagShown} | ${toastEl.textContent}`);
     }, 0);
   }
   if (chatOpen) { // while he is typing, nothing else happens, and they wait to hear it
@@ -2081,7 +2089,8 @@ function jackTraffic() {
   if (index < 0) return;
   const [car] = traffic.splice(index, 1);
   traffic.add(); // another takes its place on the road
-  Object.assign(car, { heading: car.group.rotation.y, speed: 0, steer: 0, stolen: false, traffic: false, name: car.name });
+  Object.assign(car, { heading: car.group.rotation.y, speed: 0, steer: 0, stolen: false, traffic: false, name: car.name, seated: true });
+  clearPeople(car); // (out they get)
   vehicles.push(car);
   toast(`You drag the driver out of the ${car.name}!`);
 }
@@ -2093,6 +2102,7 @@ function jackIsland() {
   const [one] = islandTraffic.splice(index, 1);
   islandTraffic.add(one, here.x, here.z); // another takes its place, coming in from the far end of the road
   if (one.rider) { one.group.remove(one.rider); one.rider = null; }
+  clearPeople(one);
   Object.assign(one, { speed: 0, steer: 0, steerers: one.steerers || [], stolen: false, name: one.bike ? 'motorbike' : 'car', topSpeed: one.bike ? 42 : one.topSpeed || 30, reach: one.bike ? 2.6 : 3.4 });
   one.group.rotation.set(0, one.heading, 0);
   vehicles.push(one);
@@ -2154,12 +2164,14 @@ window.addEventListener('mousemove', (e) => { // a swipe: the mouse going a long
 });
 window.addEventListener('keydown', (e) => { if (mechanicJob() && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) { blackMarket = e.code === 'ArrowLeft'; sfx('click'); } });
 function repairCar() {
-  const car = mechanicJob(), dents = car.dents || 0, bill = dents * DENT_PRICE;
+  const car = mechanicJob(), dents = car.dents || 0, pane = car.glass ? 15 : 0, bill = dents * DENT_PRICE + pane;
+  if (!dents && pane) { if (money < pane) return sfx('error'), toast(`Mick: "New windscreen, G$ ${pane}." You only have G$ ${money} on you.`); money -= pane; mendScreen(car); sfx('wrench'); sfx('buy'); showMoney(); persist(); return toast(`Mick fits a new windscreen for G$ ${pane}.`); }
   if (!dents) return toast('Mick looks it over. "Not a mark on it. Come back when you have hit something."');
   if (money < bill) return sfx('error'), toast(`Mick counts ${dents} dent${dents > 1 ? 's' : ''}: G$ ${bill}. You only have G$ ${money} on you.`);
   money -= bill;
   for (const dent of car.dentMeshes || []) car.group.remove(dent);
   Object.assign(car, { dents: 0, dentMeshes: [], topSpeed: car.baseTop ?? car.topSpeed });
+  if (pane) mendScreen(car);
   sfx('wrench');
   sfx('buy');
   showMoney(); persist();
@@ -2259,7 +2271,7 @@ function roadPrompts() {
   if (!car) blackMarket = false;
   marketEl.style.display = car && blackMarket ? 'block' : 'none';
   if (car && blackMarket) drawBlackMarket(car);
-  else if (car) { usePrompt.textContent = (car.dents ? `Press E: Mick fixes ${car.dents} dent${car.dents > 1 ? 's' : ''} for G$ ${car.dents * DENT_PRICE}` : 'Fix-It Garage: no dents on this one') + '   ·   ◀ swipe the mouse left'; usePrompt.style.display = 'block'; }
+  else if (car) { usePrompt.textContent = (car.dents ? `Press E: Mick fixes ${car.dents} dent${car.dents > 1 ? 's' : ''}${car.glass ? ' and the windscreen' : ''} for G$ ${car.dents * DENT_PRICE + (car.glass ? 15 : 0)}` : car.glass ? 'Press E: Mick fits a new windscreen for G$ 15' : 'Fix-It Garage: no dents on this one') + '   ·   ◀ swipe the mouse left'; usePrompt.style.display = 'block'; }
   else if (atBarber()) { usePrompt.textContent = 'Press E for a haircut'; usePrompt.style.display = 'block'; }
   else if (!driving && !boating && traffic.some((one) => one.active && one.speed < 3.5 && near(one.group.position.x, one.group.position.z, 3.4))) { usePrompt.textContent = 'Press F to pull the driver out and take the car'; usePrompt.style.display = 'block'; }
 }
@@ -2952,6 +2964,173 @@ function updateFootprints(dt) {
   print.visible = true;
 }
 
+// --- Basketball ---------------------------------------------------------------------------------------------
+// A court at the end of the main street, by the beach. Walk into a ball to pick it up; left mouse throws it.
+// Face a hoop from close in and it usually drops. Throw it at somebody and they go down, and get up angry;
+// and if they were with friends, the friends have plenty to say about it.
+const court = createCourt(scene, 910, 23);
+clearings[44].set(902.5, 13.5, 917.5, 32.5);
+const courtEl = overlay('display:none;left:50%;top:96px;transform:translateX(-50%);font-weight:bold;font-size:16px;color:#f3e9d2;background:rgba(150,70,20,0.88);padding:6px 16px;border-radius:8px;text-align:center');
+let hoopShot = false;
+const struckByBall = [];
+const BALL_INSULTS = ['What is WRONG with you?!', 'Loser!', 'Idiot!', 'Watch it, clown!', 'You think that is funny?', 'Grow up!', 'Pick on somebody your own size!', 'What a jerk.', 'Are you five years old?', 'Go and play somewhere else, loser!'];
+function updateHoops(dt) {
+  const here = player.group.position, far = Math.hypot(here.x - court.cx, here.z - court.cz);
+  courtEl.style.display = far < 24 || court.held ? 'block' : 'none';
+  // Anybody who was knocked over by the ball comes for him the moment they are back on their feet.
+  for (let i = struckByBall.length - 1; i >= 0; i--) {
+    const who = struckByBall[i];
+    if (who.away) { struckByBall.splice(i, 1); continue; }
+    if (who.state !== 'dead') { provokeNpc(who); speak(who, any(['Right. You are getting it now!', 'You did that on purpose!', 'Come here, you!']), 3); struckByBall.splice(i, 1); }
+  }
+  if (far > 150 && !court.held) { hoopShot = false; return; }
+  if (testView.has('hoops') && !updateHoops.set && player.bones) { updateHoops.set = true; court.held = court.balls[0]; }                   // ?hoops: he starts with a ball in his hands
+  if (testView.has('hoops') && court.held && !updateHoops.shot && (updateHoops.wait = (updateHoops.wait || 0) + dt) > 0.6) { updateHoops.shot = true; hoopShot = true; } // ...and throws it
+  const playing = !driving && !boating && !downed && jailed <= 0 && !trip && player.downTime < 0, people = [];
+  for (const one of npcs) if (!one.away && one.state !== 'dead') people.push({ x: one.group.position.x, y: one.group.position.y, z: one.group.position.z, who: one });
+  const moving = hoopFrom ? Math.hypot(here.x - hoopFrom.x, here.z - hoopFrom.z) > 0.6 * dt : false;
+  hoopFrom = { x: here.x, z: here.z };
+  const what = updateCourt(court, dt, { position: here, facing: player.group.rotation.y, moving, shoot: hoopShot, playing }, people);
+  hoopShot = false;
+  if (what?.bounce && far < 40) sfx('land');
+  if (what?.thrown) sfx('whoosh');
+  if (what?.picked) toast('You have the ball. Left mouse throws it: face a hoop from close in to score.');
+  if (what?.score) { sfx('levelup'); toast(`SWISH! That is ${court.score} basket${court.score === 1 ? '' : 's'}.`); }
+  if (what?.hit) {
+    const who = what.hit;
+    sfx('crash');
+    if (who.officer) commitCrime(2);                                                  // (hitting a police officer with a basketball is still hitting a police officer)
+    floorNpc(who, here, 2.2);
+    if (!struckByBall.includes(who)) struckByBall.push(who);
+    const friends = npcs.filter((one) => one !== who && !one.away && one.state !== 'dead' && !one.officer && Math.hypot(one.group.position.x - who.group.position.x, one.group.position.z - who.group.position.z) < 7).slice(0, 3);
+    toast(`BONK. The ball flattens ${who.name || 'somebody'}.${friends.length ? ' Their friends are not impressed.' : ''}`);
+    friends.forEach((friend, n) => setTimeout(() => { if (!friend.away && friend.state !== 'dead') { friend.talkTime = 4; speak(friend, BALL_INSULTS[Math.floor(Math.random() * BALL_INSULTS.length)], 3.5); } }, 500 + n * 900));
+  }
+  courtEl.innerHTML = `🏀 Baskets: ${court.score}<div style="font-size:12px;font-weight:normal;opacity:0.9">${court.held ? 'Left mouse throws · face a hoop from close in to score' : 'Walk into a ball to pick it up'}</div>`;
+}
+let hoopFrom = null;
+
+// --- Windscreens ----------------------------------------------------------------------------------------------
+// Any car's windscreen can be broken: by a bullet, a punch or a kick. The first blow cracks it right across;
+// the second smashes it out, and the pieces fly. Somebody in the car has plenty to say. Mick fits a new one.
+const crackedGlass = (() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256; canvas.height = 128;
+  const ink = canvas.getContext('2d');
+  ink.fillStyle = 'rgba(200,225,235,0.3)'; ink.fillRect(0, 0, 256, 128);
+  ink.strokeStyle = 'rgba(255,255,255,0.95)';
+  for (const [hx, hy] of [[90, 60], [180, 45]]) { // two stars of cracks, with rings round them
+    for (let ray = 0; ray < 13; ray++) {
+      let a = ray / 13 * 6.283 + Math.random() * 0.3, x = hx, y = hy;
+      ink.lineWidth = 1.6; ink.beginPath(); ink.moveTo(x, y);
+      for (let step = 0; step < 7; step++) { a += (Math.random() - 0.5) * 0.5; x += Math.cos(a) * 20; y += Math.sin(a) * 20; ink.lineTo(x, y); }
+      ink.stroke();
+    }
+    ink.lineWidth = 1;
+    for (const ring of [10, 22, 38]) { ink.beginPath(); for (let k = 0; k <= 12; k++) { const a = k / 12 * 6.283, r = ring * (0.85 + Math.random() * 0.3); ink.lineTo(hx + Math.cos(a) * r, hy + Math.sin(a) * r); } ink.stroke(); }
+  }
+  const picture = new THREE.CanvasTexture(canvas);
+  picture.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: picture, transparent: true, roughness: 0.2, depthWrite: false, side: THREE.DoubleSide });
+})();
+const shards = Array.from({ length: 36 }, () => { const bit = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.008, 0.05), new THREE.MeshStandardMaterial({ color: 0xcfe6ee, roughness: 0.1, transparent: true, opacity: 0.75 })); bit.visible = false; bit.userData = { life: 0, speed: new THREE.Vector3() }; scene.add(bit); return bit; });
+let nextShard = 0;
+const screenSpot = new THREE.Vector3();
+const allCars = () => [...vehicles, ...traffic, ...islandTraffic].filter((car) => car.screen && car.group.visible && car.glass !== 2);
+const whereScreen = (car, out) => car.screen.getWorldPosition(out);
+function hitScreen(car, byHim = true) {
+  car.glass = (car.glass || 0) + 1;
+  whereScreen(car, screenSpot);
+  const near = Math.hypot(screenSpot.x - player.group.position.x, screenSpot.z - player.group.position.z) < 60;
+  if (car.glass === 1) { car.screen.material = crackedGlass; if (near) sfx('glass'); }
+  else { // out it goes
+    car.glass = 2;
+    car.screen.visible = false;
+    if (near) { sfx('glass'); sfx('crash'); }
+    for (let n = 0; n < 16; n++) {
+      const bit = shards[nextShard++ % shards.length];
+      bit.position.set(screenSpot.x + (Math.random() - 0.5) * 1.2, screenSpot.y + (Math.random() - 0.5) * 0.4, screenSpot.z + (Math.random() - 0.5) * 1.2);
+      bit.userData.speed.set((Math.random() - 0.5) * 4, 1 + Math.random() * 2.5, (Math.random() - 0.5) * 4);
+      bit.userData.life = 1.6;
+      bit.visible = true;
+    }
+  }
+  if (!byHim) return;
+  const occupied = car.people?.length && !car.mine;
+  if (occupied) { // there is somebody in it
+    toast(car.glass === 2 ? any(['"MY WINDSCREEN! ARE YOU CRAZY?!" The driver ducks as the glass comes in.', '"HEY! You are paying for that, you maniac!"']) : any(['"HEY! You cracked my windscreen!"', '"What is the matter with you? That is my car!"']));
+    sfx('horn');
+    if (car.traffic || car.cruise) car.stun = 0; // (he puts his foot down)
+  } else toast(car.glass === 2 ? 'The windscreen smashes out and glass goes everywhere.' : 'The windscreen cracks right across. Once more and it will go.');
+  if (!car.own && !car.mine) commitCrime();
+}
+function mendScreen(car) {
+  car.glass = 0;
+  car.screen.material = car.glassPaint;
+  car.screen.visible = true;
+}
+function updateShards(dt) {
+  for (const bit of shards) {
+    if (!bit.visible) continue;
+    const { speed } = bit.userData;
+    speed.y -= 9.8 * dt;
+    bit.position.addScaledVector(speed, dt);
+    bit.rotation.x += dt * 9; bit.rotation.z += dt * 6;
+    const ground = Math.max(0, terrainAt(bit.position.x, bit.position.z)) + 0.02;
+    if (bit.position.y < ground) { bit.position.y = ground; speed.set(0, 0, 0); bit.rotation.x = 0; bit.rotation.z = 0; }
+    if ((bit.userData.life -= dt) <= 0) bit.visible = false;
+  }
+}
+// The car whose windscreen he could reach with a fist or a boot, if there is one.
+function screenInReach() {
+  const here = player.group.position, facing = player.group.rotation.y;
+  for (const car of allCars()) {
+    whereScreen(car, screenSpot);
+    const dx = screenSpot.x - here.x, dz = screenSpot.z - here.z, far = Math.hypot(dx, dz);
+    if (far < 2.3 && Math.abs(screenSpot.y - here.y - 1.1) < 1.2 && (far < 0.6 || (dx * Math.sin(facing) + dz * Math.cos(facing)) / far > 0.2)) return car;
+  }
+  return null;
+}
+// A shot: the car (if any) whose windscreen the bullet passes through, no further off than `reach`.
+function screenShot(from, way, reach) {
+  let best = null, nearest = reach;
+  for (const car of allCars()) {
+    if (car === truck && driving) continue;
+    whereScreen(car, screenSpot);
+    const along = (screenSpot.x - from.x) * way.x + (screenSpot.y - from.y) * way.y + (screenSpot.z - from.z) * way.z;
+    if (along < 1 || along > nearest) continue;
+    const off = Math.hypot(from.x + way.x * along - screenSpot.x, from.y + way.y * along - screenSpot.y, from.z + way.z * along - screenSpot.z);
+    if (off < 0.7) { nearest = along; best = car; }
+  }
+  return best;
+}
+
+// --- Drains ---------------------------------------------------------------------------------------------------
+// Iron grates set in the road along Miami's main street. Steam drifts up out of them: a thin thread by day,
+// thick white clouds at night and after a storm.
+const drains = [];
+{
+  const iron = new THREE.MeshStandardMaterial({ color: 0x2a2c30, roughness: 0.6, metalness: 0.6 }), slot = new THREE.MeshBasicMaterial({ color: 0x050506 });
+  for (let x = 172, n = 0; x < 905; x += 47, n++) {
+    const z = n % 2 ? -0.75 : -8.25, grate = new THREE.Group();
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.03, 0.6), iron);
+    grate.add(frame);
+    for (let bar = 0; bar < 6; bar++) { const gap = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.032, 0.46), slot); gap.position.x = -0.375 + bar * 0.15; grate.add(gap); }
+    grate.position.set(x, 0.088, z);
+    scene.add(grate);
+    drains.push({ x, z, wait: Math.random() });
+  }
+}
+function updateDrains(dt) {
+  const here = camera.position, strength = isNight() || storm > 0.1 ? 1 : 0.3;
+  for (const drain of drains) {
+    if (Math.abs(drain.x - here.x) > 55 || Math.abs(drain.z - here.z) > 60) continue;
+    if ((drain.wait -= dt * strength) > 0) continue;
+    drain.wait = 0.28 + Math.random() * 0.25;
+    emitSteam(gun, puffSpot.set(drain.x + (Math.random() - 0.5) * 0.6, 0.15, drain.z + (Math.random() - 0.5) * 0.3));
+  }
+}
+
 // --- Football -----------------------------------------------------------------------------------------------
 // A tiny pitch on the grass inside the running track. Five islanders are always playing: a keeper in each
 // goal, one Red and two Blues. Walk on and you are a Red: run into the ball to take it with you, and left
@@ -2992,6 +3171,12 @@ const pursuit = { car: makePatrolCar('MIAMI POLICE  ·  UNIT 9', '9'), on: false
   scene.add(pursuit.car);
 }
 function updatePursuit(dt) {
+  // Officers who came by car go back to their posts once it is all over (or he is long gone).
+  if (pursuit.crew) {
+    const gone = wanted <= 0 || jailed > 0 || pursuit.crew.every(({ cop }) => Math.hypot(cop.group.position.x - player.group.position.x, cop.group.position.z - player.group.position.z) > 120);
+    pursuit.calm = gone ? (pursuit.calm || 0) + dt : 0;
+    if (pursuit.calm > 4) { for (const { cop, from } of pursuit.crew) if (cop.state !== 'dead') cop.group.position.copy(from); pursuit.crew = null; }
+  }
   const here = driving ? truck.group.position : player.group.position, spot = pursuit.car.position;
   const hunted = wanted > 0 && jailed <= 0 && !arresting && !downed && !trip && !(driving && truck.plane) && !boating && waterDepthAt(here) < 0.3;
   if (!pursuit.on) {
@@ -3000,6 +3185,7 @@ function updatePursuit(dt) {
     for (let attempt = 0; attempt < 8; attempt++) {
       const angle = (driving ? truck.heading : player.group.rotation.y) + Math.PI + (Math.random() - 0.5) * 1.6, far = 50 + Math.random() * 25;
       probe.set(here.x + Math.sin(angle) * far, 0, here.z + Math.cos(angle) * far);
+      if (attempt < 4 && here.x > 150 && here.x < 915 && Math.abs(here.z + 4.5) < 70) probe.set(THREE.MathUtils.clamp(here.x + (Math.sin(angle) < 0 ? -1 : 1) * far, 150, 915), 0, -4.5 + (Math.random() - 0.5) * 4); // in Miami it comes down the main road, not through the buildings
       if (waterDepthAt(probe) > 0 || probe.x > 940 && probe.x < 2300) continue;
       pushOut(probe, 1.4);
       spot.copy(probe);
@@ -3044,9 +3230,19 @@ function updatePursuit(dt) {
     pursuit.speed *= 0.4;
     toast('The patrol car rams you!');
   }
-  // On foot, with the car right on top of him and him standing still: they jump out and grab him.
-  pursuit.hold = !driving && far < 6 && !resisting ? pursuit.hold + dt : 0;
-  if (pursuit.hold > 2.2) { pursuit.hold = 0; arrest(); }
+  // The car has pulled up on him (he is on foot, or stopped): its doors fly open and two officers get out and come for him.
+  if (!pursuit.crew && far < 11 && pursuit.speed < 2.5 && (!driving || Math.abs(truck.speed) < 2)) {
+    const spare = (npcs.officers || []).filter((cop) => cop.state !== 'dead' && Math.hypot(cop.group.position.x - here.x, cop.group.position.z - here.z) > 22).slice(0, 2);
+    pursuit.crew = spare.map((cop, i) => {
+      const from = cop.group.position.clone(), side = i ? 1.75 : -1.75;
+      cop.group.position.set(spot.x + Math.cos(pursuit.heading) * side, spot.y, spot.z - Math.sin(pursuit.heading) * side); // one out of each front door
+      cop.group.rotation.y = Math.atan2(here.x - cop.group.position.x, here.z - cop.group.position.z);
+      return { cop, from };
+    });
+    pursuit.calm = 0;
+    sfx('land'); setTimeout(() => sfx('land'), 180);
+    if (pursuit.crew.length) { speak(pursuit.crew[0].cop, any(['OUT OF THE CAR! POLICE!', 'POLICE! DO NOT MOVE!', 'ON THE GROUND! NOW!']), 3.5); toast('The patrol car pulls up and two officers jump out.'); }
+  }
 }
 const probe = new THREE.Vector3();
 
@@ -3862,9 +4058,11 @@ function carDoor(car) {
     const { width, ride, body, cabinH, cabinL, cabinZ } = car.shape, long = cabinL / 2 - 0.08, deck = ride + body;
     hinge.position.set(width / 2 + 0.014, 0, cabinZ + cabinL / 2 - 0.1);             // hinged at the front pillar, flush with the side
     piece(paint, 0.05, body * 0.84, long, 0, ride + body * 0.5, -long / 2);          // the door itself
-    piece(glassy, 0.035, cabinH * 0.62, long * 0.9, -0.12, deck + cabinH / 2, -long / 2);   // its window (set in, as the cabin is narrower than the body)
-    piece(paint, 0.05, cabinH * 0.72, 0.06, -0.12, deck + cabinH / 2 - 0.02, -long + 0.03); // the window frame's back edge
-    piece(paint, 0.05, 0.05, long, -0.12, deck + cabinH * 0.84, -long / 2);          // ...and its top
+    piece(glassy, 0.035, cabinH * 0.62, long * 0.9, -0.12, deck + cabinH / 2, -long / 2).visible = !car.shape.open;   // its window (set in, as the cabin is narrower than the body)
+    if (!car.shape.open) {
+      piece(paint, 0.05, cabinH * 0.72, 0.06, -0.12, deck + cabinH / 2 - 0.02, -long + 0.03); // the window frame's back edge
+      piece(paint, 0.05, 0.05, long, -0.12, deck + cabinH * 0.84, -long / 2);          // ...and its top
+    }
     piece(chrome, 0.03, 0.03, 0.14, 0.03, deck - 0.12, -long + 0.22);                // the handle
   } else {
     // Anything else (the pickup, a patrol car): measure it, and make a door to suit.
@@ -3887,6 +4085,17 @@ function carDoor(car) {
 }
 const BOARD = { walk: 0.35, open: 0.8, climb: 1.2, shut: 1.65 }; // when each part of getting in is over, in seconds
 function updateBoarding(dt) {
+  if (testView.has('smash') && !updateBoarding.smashed && player.bones && screenInReach()) { updateBoarding.smashed = true; for (let n = 0; n < (Number(testView.get('smash')) || 1); n++) hitScreen(screenInReach() || vehicles[1]); console.log('TEST glass ' + vehicles.map((one) => one.glass || 0).join('')); } // ?smash=2 breaks the nearest windscreen
+  // He can be seen at the wheel of whatever car he is driving: hat and all.
+  if (driving && truck.shape && !truck.mine && npcs.makeSitter) { truck.mine = true; seatPeople(truck, 1, [{ hat: 0x1f2a1a }], () => npcs.makeSitter(0, { hat: 0x1f2a1a })); }
+  // The drivers and passengers in the traffic: real people, as soon as they have loaded.
+  if (npcs.makeSitter) for (const car of [...traffic, ...islandTraffic]) {
+    if (car.bike || !car.shape) continue;
+    if (!car.seated) { car.seated = true; const two = Math.random() < 0.5, who = Math.floor(Math.random() * 30); seatPeople(car, two ? 2 : 1, [], (n) => npcs.makeSitter(who + n * 7, { passenger: n > 0 })); }
+    if (car.traffic && !car.active && car.glass) mendScreen(car); // (it has driven off: the next time it comes by it is somebody else's car)
+  }
+  updateShards(dt);
+  for (const car of vehicles) if (car.mine && !(driving && truck === car)) { car.mine = false; clearPeople(car); }
   if (testView.has('board') && !updateBoarding.tried && player.bones) { updateBoarding.tried = true; toggleDriving(); }           // ?board: he gets into the nearest car, door and all
   if (testView.has('market') && !updateBoarding.hot && player.bones && mechanicJob()) { updateBoarding.hot = true; mechanicJob().stolen = !mechanicJob().own; blackMarket = true; } // ?market: at the garage, the black market page
   for (const car of vehicles) { // any door that was flung open on the way out swings shut again
@@ -4129,7 +4338,7 @@ canvas.addEventListener('mousedown', (e) => {
   // Left click shoots, but only once the mouse is captured (the first click captures it).
   if (e.button === 0 && gun.equipped && document.pointerLockElement === canvas) shotQueued = true;
   // With no gun out, left click throws a punch.
-  if (e.button === 0 && !gun.equipped && document.pointerLockElement === canvas) { if (byBall()) kickQueued = true; else punchQueued = true; } // (by the football, a click is a kick)
+  if (e.button === 0 && !gun.equipped && document.pointerLockElement === canvas) { if (court.held) hoopShot = true; else if (byBall()) kickQueued = true; else punchQueued = true; } // (by the football, a click is a kick)
 });
 window.addEventListener('mouseup', (e) => {
   dragging = false;
@@ -4309,6 +4518,8 @@ function step(dt) {
       // With nobody in reach, a punch can still flatten an iguana at his feet.
       const lizardInReach = target ? null : iguanas.find((i) => i.state !== 'dead' && i.state !== 'gone' && Math.hypot(i.group.position.x - at.x, i.group.position.z - at.z) < 1.3);
       if (lizardInReach) { killIguana(lizardInReach); playStrike('punch'); }
+      const pane = target || lizardInReach ? null : screenInReach();
+      if (pane) { hitScreen(pane); playStrike('punch'); if (!knifeOut) hurtPlayer(2); } // (a bare fist on glass stings)
       if (target) {
         const knockedOut = hitNpc(target, at, ringBlow(target, (knifeOut ? 75 : PUNCHES[punchHand].damage) * (1 + 0.15 * stats.strength) * (ill.arm ? 0.4 : 1))); // Strength: harder punches (and stabs)
         if (knifeOut) { // a stab draws blood
@@ -4319,7 +4530,7 @@ function step(dt) {
         playStrike('punch');
         bloody(target);
         if (knockedOut && !inRing(target)) dropCash(target.group.position, target.gang ? [10, 20, 50][Math.floor(Math.random() * 3)] : undefined);
-        if (!target.gang && !inRing(target)) commitCrime(); // (a bout in the ring is legal)
+        if (!isBad(target) && !inRing(target)) commitCrime(); // (a bout in the ring is legal)
         if (testView.has('npc')) console.log(knockedOut ? 'TEST punch knocked out' : 'TEST punch landed on npc');
       }
     }
@@ -4383,6 +4594,7 @@ function step(dt) {
   if ((nextRound || ((shotQueued || testView.has('fire')) && burstLeft <= 0 && player.aim > 0.8)) && fireGun(gun, aimPoint, hitsGround)) {
     shotQueued = false;
     if (gun.kind === 'camo' && !nextRound) { burstLeft = 9; burstWait = 0.07; }
+    { const pane = screenShot(camera.position, aimDir, Math.min(struck ? struck.distance : 300, gun.range || 120)); if (pane) hitScreen(pane); }
     // It also drops shop staff, guards and prisoners: whoever is nearest the line of fire.
     const staff = gun.kind === 'camo' && !(struck && struck.distance <= gun.range) ? (npcs.cashiers || []).find((one) => {
       if (one.dead > 0) return false;
@@ -4404,7 +4616,7 @@ function step(dt) {
       if (testView.get('npc') === 'kill') killed = hitNpc(struck.npc, player.group.position) || killed;
       hitFlash = 0.15;
       if (killed) dropCash(struck.npc.group.position, struck.npc.gang ? [10, 20, 50][Math.floor(Math.random() * 3)] : undefined);
-      if (!struck.npc.gang) commitCrime(killed ? (struck.npc.officer ? 3 : 2) : 1); // the police don't mind what happens to gang members
+      if (!isBad(struck.npc)) commitCrime(killed ? (struck.npc.officer ? 3 : 2) : 1); // the police don't mind what happens to gang members, muggers or anybody attacking him
       if (testView.has('npc')) console.log(killed ? 'TEST npc killed' : 'TEST npc hit');
     }
   }
@@ -4603,18 +4815,29 @@ function step(dt) {
     smokeDrag = smoking > 0 && smoking % 4 > 2.6;
     if (cigarette.visible) {
       const facing = player.group.rotation.y;
+      // Between drags it is held in his fingers, down by his side. For a drag his hand brings it up and the
+      // filter goes right between his lips, the lit end pointing out and a little down.
       player.bones.handL.getWorldPosition(cigarette.position);
-      cigarette.position.x += Math.sin(facing) * 0.07;
-      cigarette.position.z += Math.cos(facing) * 0.07;
-      cigarette.position.y += player.smokeLift * 0.05;
-      cigarette.rotation.y = facing;
+      cigarette.position.x += Math.sin(facing) * 0.05;
+      cigarette.position.z += Math.cos(facing) * 0.05;
+      cigarette.position.y += 0.015;
+      const atLips = ease(0.6, 0.97, player.smokeLift);
+      if (atLips > 0) {
+        player.bones.head.getWorldPosition(lipSpot);
+        lipSpot.y += 0.036;                                                    // his mouth: a little above the base of his head, and in front of it
+        lipSpot.x += Math.sin(facing) * 0.135; lipSpot.z += Math.cos(facing) * 0.135; // (the cigarette's middle: its filter end reaches back to his lips)
+        lipSpot.y -= 0.008;
+        cigarette.position.lerp(lipSpot, atLips);
+      }
+      cigarette.rotation.set(0.18 * atLips, facing, 0, 'YXZ');
+      cigarette.children[2].scale.setScalar(smokeDrag && atLips > 0.9 ? 1.8 : 1); // the end glows brighter as he draws on it
       if (Math.floor(smoking * 3) !== Math.floor((smoking + dt) * 3)) { // the wisp from the lit end
         emitSmoke(gun, puffSpot.set(cigarette.position.x + Math.sin(facing) * 0.04, cigarette.position.y + 0.01, cigarette.position.z + Math.cos(facing) * 0.04), 0.35);
       }
       if (wasDragging && !smokeDrag) { // breathing out after the drag
         player.bones.head.getWorldPosition(puffSpot);
-        puffSpot.set(puffSpot.x + Math.sin(facing) * 0.14, puffSpot.y + 0.07, puffSpot.z + Math.cos(facing) * 0.14);
-        for (let i = 0; i < 3; i++) emitSmoke(gun, puffSpot, 0.8);
+        puffSpot.set(puffSpot.x + Math.sin(facing) * 0.13, puffSpot.y + 0.035, puffSpot.z + Math.cos(facing) * 0.13); // out of his mouth
+        for (let i = 0; i < 4; i++) emitSmoke(gun, puffSpot, 0.7 + i * 0.12);
       }
     }
   } else {
@@ -4653,6 +4876,8 @@ function step(dt) {
   updateIllness(dt);
   updateSmuggle();
   notePlace(dt);
+  updateHoops(dt);
+  updateDrains(dt);
   updateFootprints(dt);
   updateBoarding(dt);
   updatePursuit(dt);

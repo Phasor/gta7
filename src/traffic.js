@@ -3,20 +3,21 @@
 // away and brought back somewhere ahead, out of sight. They slow down and stop
 // for people, parked cars and each other, and hoot if they are held up.
 import * as THREE from 'three';
-import { buildCar } from './cars.js';
+import { buildCar, seatPeople } from './cars.js';
 
 const LANES = { 1: -3.0, [-1]: -6.0 };            // heading +X keeps to the far lane, heading -X to the near one
 const ROAD_FROM = -330, ROAD_TO = 915;            // the stretch of road they use
 const KINDS = [['saloon', 'grey saloon', 0x8f9396], ['saloon', 'red saloon', 0xa8281e], ['taxi', 'taxi', 0xf2c21e], ['jeep', 'green 4x4', 0x2f5a3a], ['saloon', 'black saloon', 0x1b1c1e],
-  ['muscle', 'blue muscle car', 0x2456c9], ['saloon', 'silver saloon', 0xc9ccd0], ['sports', 'white sports car', 0xf2f0ea], ['taxi', 'taxi', 0xf2c21e], ['jeep', 'white 4x4', 0xeeeeea]];
+  ['muscle', 'blue muscle car', 0x2456c9], ['saloon', 'silver saloon', 0xc9ccd0], ['sports', 'white sports car', 0xf2f0ea], ['taxi', 'taxi', 0xf2c21e], ['jeep', 'white 4x4', 0xeeeeea], ['convertible', 'yellow convertible', 0xffd21a], ['convertible', 'blue convertible', 0x2a7fd0]];
 
-export function createTraffic(scene, renderer, count = 8) {
+export function createTraffic(scene, renderer, count = 10) {
   const traffic = [];
   let made = 0;
   // One more car for the pool (also used to replace one the player has stolen).
   traffic.add = () => {
     const [style, name, colour] = KINDS[made++ % KINDS.length];
     const car = Object.assign(buildCar(renderer, style, colour), { name, active: false, retry: Math.random() * 3, dir: 1, wait: 0, stun: 0, cruise: 10, traffic: true });
+    seatPeople(car, Math.random() < 0.5 ? 2 : 1); // somebody at the wheel, and half the time a passenger too
     car.group.visible = false;
     scene.add(car.group);
     traffic.push(car);
@@ -116,9 +117,10 @@ export function createIslandTraffic(scene, renderer, path) {
     legs.push({ x0, z0, dx: (x1 - x0) / length, dz: (z1 - z0) / length, from: total, length });
     total += length;
   }
-  const MAKES = [['saloon', 0xf2c230], ['bike', 0xd9281e], ['jeep', 0x2fa85a], ['bike', 0x111111], ['taxi', 0xf2f0e6], ['bike', 0x3fa0e0], ['saloon', 0xa8281e]];
+  const MAKES = [['saloon', 0xf2c230], ['bike', 0xd9281e], ['jeep', 0x2fa85a], ['bike', 0x111111], ['taxi', 0xf2f0e6], ['bike', 0x3fa0e0], ['saloon', 0xa8281e], ['convertible', 0xff8a1e]];
   const make = ([style, colour], i) => {
     const made = style === 'bike' ? buildBike(colour) : buildCar(renderer, style, colour);
+    if (style !== 'bike') seatPeople(made, Math.random() < 0.5 ? 2 : 1);
     made.group.visible = false;
     scene.add(made.group);
     return { ...made, style, colour, bike: style === 'bike', s: (i + 0.5) / MAKES.length * total, dir: i % 2 ? 1 : -1, speed: 0, cruise: style === 'bike' ? 13 : 9 + (i % 3), heading: 0 };

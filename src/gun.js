@@ -522,6 +522,12 @@ export function emitSmoke(gun, position, size = 1) {
   puff(gun.smoke, position, drift, 0.04 * size, 0.3 * size, 1.8, SMOKE_COLOR, 0.4);
 }
 
+// Steam from a drain in the road: a pale cloud that climbs a couple of metres, spreading and thinning as it goes.
+export function emitSteam(gun, position) {
+  drift.set((Math.random() - 0.5) * 0.35, 0.8 + Math.random() * 0.5, (Math.random() - 0.5) * 0.35);
+  puff(gun.smoke, position, drift, 0.22, 1.0 + Math.random() * 0.5, 2.6, 0xe9e9e4, 0.26);
+}
+
 // A brief, fine red mist where a bullet strikes someone.
 export function emitBloodMist(gun, position) {
   for (let i = 0; i < 3; i++) {

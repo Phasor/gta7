@@ -226,6 +226,27 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       return model;
     };
 
+    // Somebody sitting in a car. n picks who; passenger: hands in the lap instead of on the wheel; hat: a brimmed hat (the player's own).
+    npcs.makeSitter = (n, { passenger = false, hat = null } = {}) => {
+      const kind = n % 2 ? kinds.woman : kinds.man, model = cloneSkinned(kind.scene);
+      model.traverse((part) => { if (part.isMesh) { part.material = recolour(part.material, CITY_HUES[n % 5]); if (n % 3 === 0) part.material = reskin(part.material, n % 2 ? 'dark' : 'tan'); part.frustumCulled = false; } });
+      new THREE.AnimationMixer(model).clipAction(kind.clips[0]).play().getMixer().update(0);
+      const bend = (name, angle) => { model.updateMatrixWorld(true); const bone = model.getObjectByName(name); if (bone) turnBoneBy(bone, swing.setFromAxisAngle(axis.set(1, 0, 0), angle)); };
+      const swingY = (name, angle) => { model.updateMatrixWorld(true); const bone = model.getObjectByName(name); if (bone) turnBoneBy(bone, swing.setFromAxisAngle(axis.set(0, 1, 0), angle)); };
+      for (const side of ['Left', 'Right']) { // (the arms start out held straight out to the sides: they come round to the front, and down a little)
+        bend(`${side}UpLeg`, -1.5); bend(`${side}Leg`, 1.4);
+        swingY(`${side}Arm`, (side === 'Left' ? -1 : 1) * (passenger ? 1.45 : 1.25));
+        bend(`${side}Arm`, passenger ? 0.75 : 0.3);
+      }
+      if (hat) {
+        const felt = new THREE.MeshStandardMaterial({ color: hat, roughness: 0.85 }), head = model.getObjectByName('Head');
+        const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.112, 0.1, 14), felt), brim = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.175, 0.014, 16), felt);
+        crown.position.y = 0.21; brim.position.y = 0.165;
+        head?.add(crown, brim);
+      }
+      return model;
+    };
+
     npcs.cashiers = [];
     for (const cashierSpot of cashierSpots || []) {
       const base = cashierSpot.woman ? woman : man;

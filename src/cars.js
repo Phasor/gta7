@@ -14,6 +14,7 @@ const STYLES = {
   taxi: { length: 4.7, width: 1.86, body: 0.54, cabin: [0.52, 2.5, -0.15], ride: 0.3, wheel: 0.33, top: 29 },
   sports: { length: 4.4, width: 1.92, body: 0.4, cabin: [0.38, 1.7, -0.35], ride: 0.2, wheel: 0.34, top: 44 },
   muscle: { length: 4.9, width: 1.94, body: 0.5, cabin: [0.42, 1.9, -0.5], ride: 0.28, wheel: 0.36, top: 38 },
+  convertible: { length: 4.8, width: 1.9, body: 0.46, cabin: [0.44, 2.2, -0.35], ride: 0.26, wheel: 0.34, top: 40, open: true }, // no roof: just a windscreen
   jeep: { length: 4.8, width: 1.98, body: 0.62, cabin: [0.66, 2.9, -0.45], ride: 0.46, wheel: 0.44, top: 26 },
 };
 // Where they are parked: [style, name, paint colour, x, z, heading]. (A heading of half a turn of pi faces along the road.)
@@ -27,10 +28,63 @@ const PARKED = [
   ['sports', 'red sports car', 0xc41f1f, 520, 2.7, -Math.PI / 2],
   ['saloon', 'green saloon', 0x3f7a4a, 14, 2.1, Math.PI / 2],
   ['muscle', 'purple muscle car', 0x5a2f8a, -42, 2.1, -Math.PI / 2],
+  ['convertible', 'red convertible', 0xd9281e, 700, 2.7, -Math.PI / 2],
+  ['convertible', 'white convertible', 0xf4f2ea, 830, -11.7, Math.PI / 2],
+  ['convertible', 'turquoise convertible', 0x1fb0a8, 250, 2.7, -Math.PI / 2],
 ];
 
 let reflections = null;
 
+// Somebody sitting in a car: all that shows through the windows is their head and shoulders.
+const SKINS = [0xf0c8a0, 0xd9a878, 0xa8744a, 0x7a4f30, 0x5a3a24], HAIRS = [0x1a1410, 0x3a2414, 0x6a4a24, 0xc9a85a, 0x8a8a8a, 0x16181c], SHIRTS = [0xd9281e, 0x2f8fd0, 0xf2c230, 0x3fa85a, 0xf4f2ea, 0x8a4fd0, 0xff8a3a, 0x16181c, 0x3fe0d8];
+function makeBust(look = {}) {
+  const pick = (list) => list[Math.floor(Math.random() * list.length)], flat = (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+  const bust = new THREE.Group(), skin = flat(look.skin ?? pick(SKINS));
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 10), skin);
+  head.scale.set(0.92, 1.1, 1);
+  head.position.y = 0.3;
+  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.112, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), flat(look.hair ?? pick(HAIRS)));
+  hair.position.set(0, 0.315, -0.012);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 0.08, 8), skin);
+  neck.position.y = 0.17;
+  const shoulders = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.2, 0.2), flat(look.shirt ?? pick(SHIRTS)));
+  shoulders.position.y = 0.05;
+  bust.add(head, hair, neck, shoulders);
+  if (look.hat) { // a hat with a brim (for him)
+    const felt = flat(look.hat), crown = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.112, 0.1, 14), felt), brim = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.014, 16), felt);
+    crown.position.y = 0.43; brim.position.y = 0.385;
+    bust.add(crown, brim);
+  }
+  return bust;
+}
+// Put people in a car's front seats: a driver, and (with two) somebody beside them. looks: one for each, or nothing for anybody at all.
+export function seatPeople(car, count = 1, looks = [], sitter = null) {
+  clearPeople(car);
+  if (!car.shape) return [];
+  const { ride, body, cabinH, cabinZ } = car.shape, size = Math.min(1, cabinH / 0.5);
+  if (sitter) { // real people: sat on the seats, so that from the chest up they show through the windows
+    car.people = Array.from({ length: count }, (_, n) => {
+      const person = sitter(n, looks[n]), tall = 0.9 + 0.1 * size;
+      person.scale.setScalar(tall);
+      person.position.set(n ? -0.4 : 0.4, ride + body + cabinH - (looks[n]?.hat ? 0.32 : 0.16) - 1.6 * tall, cabinZ - 0.16); // (his head just under the roof; his legs are down inside the body of the car)
+      car.group.add(person);
+      return person;
+    });
+    return car.people;
+  }
+  car.people = Array.from({ length: count }, (_, n) => {
+    const bust = makeBust(looks[n]);
+    bust.scale.setScalar(size);
+    bust.position.set(n ? -0.4 : 0.4, ride + body + 0.02, cabinZ + 0.06); // the driver sits on the side with the driver's door
+    car.group.add(bust);
+    return bust;
+  });
+  return car.people;
+}
+export function clearPeople(car) {
+  for (const bust of car.people || []) car.group.remove(bust);
+  car.people = [];
+}
 export function buildCar(renderer, style, colour) {
   if (!reflections) { // shiny paint needs surroundings to reflect: made once and shared by every car
     const pmrem = new THREE.PMREMGenerator(renderer);
@@ -39,7 +93,7 @@ export function buildCar(renderer, style, colour) {
   }
   const s = STYLES[style];
   const shiny = (color, roughness, metalness, intensity = 0.7) => new THREE.MeshStandardMaterial({ color, roughness, metalness, envMap: reflections, envMapIntensity: intensity });
-  const paint = shiny(colour, 0.25, 0.4), chrome = shiny(0xdfe2e4, 0.12, 1, 1.1), glass = shiny(0x10161a, 0.05, 0.6, 1.2);
+  const paint = shiny(colour, 0.25, 0.4), chrome = shiny(0xdfe2e4, 0.12, 1, 1.1), glass = Object.assign(shiny(0x1a262c, 0.05, 0.6, 1.2), { transparent: true, opacity: 0.22, depthWrite: false }); // (lightly tinted: you can see who is inside)
   const black = new THREE.MeshStandardMaterial({ color: 0x151617, roughness: 0.85 });
   const rubber = new THREE.MeshStandardMaterial({ color: 0x1b1b1c, roughness: 0.95 });
   const lamp = new THREE.MeshBasicMaterial({ color: 0xfff6d8 }), tail = new THREE.MeshBasicMaterial({ color: 0xd0201a });
@@ -65,14 +119,21 @@ export function buildCar(renderer, style, colour) {
   for (const wz of [axle, -axle]) part(black, W + 0.02, s.wheel * 1.5, s.wheel * 2.5, 0, s.wheel * 0.95, wz, 0.12);
 
   // The cabin: roof and pillars in the body colour, glass all round.
-  part(paint, W - 0.24, cabinH, cabinL, 0, deck + cabinH / 2 - 0.04, cabinZ, 0.16);
+  if (!s.open) part(paint, W - 0.24, 0.08, cabinL, 0, deck + cabinH - 0.08, cabinZ, 0.03);                     // the roof (a convertible has none)
+  if (s.open) { part(chrome, W - 0.3, 0.04, 0.05, 0, deck + cabinH - 0.1, cabinZ + cabinL / 2 - 0.26, 0); part(black, W - 0.3, 0.14, 0.5, 0, deck + 0.05, cabinZ - cabinL / 2 + 0.2, 0.05); } // the top rail of its windscreen, and the folded hood behind the seats
+  for (const side of [-1, 1]) for (const end of s.open ? [1] : [-1, 1]) part(paint, 0.08, cabinH - 0.06, 0.1, side * (W / 2 - 0.17), deck + cabinH / 2 - 0.05, cabinZ + end * (cabinL / 2 - 0.07), 0.02); // a pillar at each corner
+  const trim = new THREE.MeshStandardMaterial({ color: 0xb3a892, roughness: 0.9 }); // pale upholstery, so that whoever is inside shows up against it
+  part(trim, W - 0.34, 0.04, cabinL - 0.1, 0, deck + 0.005, cabinZ, 0);                                          // the floor of the cabin
+  part(black, W - 0.4, 0.07, 0.22, 0, deck + 0.035, cabinZ + cabinL / 2 - 0.2, 0.02);                             // the dashboard
+  for (const side of [-1, 1]) part(trim, 0.46, Math.min(0.34, cabinH * 0.66), 0.1, side * 0.4, deck + Math.min(0.34, cabinH * 0.66) / 2, cabinZ - 0.36, 0.04); // the front seats' backs
   const screen = part(glass, W - 0.42, cabinH * 0.9, 0.05, 0, deck + cabinH / 2 - 0.02, cabinZ + cabinL / 2 - 0.05, 0.02);
   screen.rotation.x = -0.45;
   const rear = part(glass, W - 0.42, cabinH * 0.85, 0.05, 0, deck + cabinH / 2 - 0.02, cabinZ - cabinL / 2 + 0.05, 0.02);
   rear.rotation.x = 0.5;
+  rear.visible = !s.open;
   for (const side of [-1, 1]) {
-    part(glass, 0.04, cabinH * 0.62, cabinL * 0.78, side * (W / 2 - 0.115), deck + cabinH / 2, cabinZ, 0.02);
-    part(paint, 0.05, cabinH * 0.7, 0.07, side * (W / 2 - 0.11), deck + cabinH / 2 - 0.02, cabinZ - 0.05, 0);   // the pillar between the doors
+    part(glass, 0.04, cabinH * 0.62, cabinL * 0.78, side * (W / 2 - 0.115), deck + cabinH / 2, cabinZ, 0.02).visible = !s.open;
+    part(paint, 0.05, cabinH * 0.7, 0.07, side * (W / 2 - 0.11), deck + cabinH / 2 - 0.02, cabinZ - 0.05, 0).visible = !s.open;   // the pillar between the doors
     part(paint, 0.1, 0.1, 0.18, side * (W / 2 + 0.05), deck + 0.1, cabinZ + cabinL / 2 - 0.15, 0.03);            // wing mirror
     part(chrome, 0.03, 0.03, 0.14, side * (W / 2 + 0.005), deck - 0.12, cabinZ + 0.35, 0);                       // door handles
     part(chrome, 0.03, 0.03, 0.14, side * (W / 2 + 0.005), deck - 0.12, cabinZ - 0.55, 0);
@@ -132,7 +193,7 @@ export function buildCar(renderer, style, colour) {
     if (front) steerers.push(pivot);
   }
   return { group, spinners, steerers, speed: 0, steer: 0, engine: null, topSpeed: s.top, size: { hw: W / 2, hl: L / 2, deck },
-    shape: { width: W, ride: s.ride, body: s.body, cabinH, cabinL, cabinZ } }; // (what the driver's door is cut to fit)
+    shape: { width: W, ride: s.ride, body: s.body, cabinH, cabinL, cabinZ, open: !!s.open }, screen, glassPaint: glass }; // (what the driver's door is cut to fit)
 }
 
 // Builds every parked car. Each can be driven exactly like the truck.

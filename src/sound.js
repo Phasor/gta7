@@ -143,6 +143,7 @@ const SOUNDS = {
   hummer: () => { tone(160, 0.7, { type: 'sawtooth', to: 190, volume: 0.012, attack: 0.2 }); for (let i = 0; i < 3; i++) tone(3800, 0.04, { to: 4400, volume: 0.015, delay: 0.15 + i * 0.12 }); }, // a hummingbird goes by
   frog: () => { const pitch = 1250 + Math.random() * 250; for (let i = 0; i < 2 + Math.floor(Math.random() * 2); i++) { tone(pitch, 0.07, { volume: 0.03, delay: i * 0.5 }); tone(pitch * 1.6, 0.16, { to: pitch * 1.75, volume: 0.035, delay: i * 0.5 + 0.1, attack: 0.02 }); } }, // "ko-KEE"
   owl: () => { for (const [at, long] of [[0, 0.16], [0.26, 0.16], [0.52, 0.5]]) tone(340, long, { to: 310, volume: 0.06, delay: at, attack: 0.05 }); },
+  glass: () => { noise(0.08, { filter: 'highpass', freq: 3000, volume: 0.3 }); for (let i = 0; i < 7; i++) tone(2600 + Math.random() * 3200, 0.06 + Math.random() * 0.08, { volume: 0.03, delay: 0.03 + i * 0.045 + Math.random() * 0.03 }); noise(0.5, { filter: 'highpass', freq: 5000, volume: 0.05, delay: 0.1 }); }, // a pane going, and the pieces tinkling down
   cricket: () => { for (let i = 0; i < 3; i++) tone(4300, 0.035, { volume: 0.012, delay: i * 0.055 }); },
 };
 
