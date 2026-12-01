@@ -66,7 +66,10 @@ export function seatPeople(car, count = 1, looks = [], sitter = null) {
     car.people = Array.from({ length: count }, (_, n) => {
       const person = sitter(n, looks[n]), tall = 0.9 + 0.1 * size;
       person.scale.setScalar(tall);
-      person.position.set(n ? -0.4 : 0.4, ride + body + cabinH - (looks[n]?.hat ? 0.32 : 0.16) - 1.6 * tall, cabinZ - 0.16); // (his head just under the roof; his legs are down inside the body of the car)
+      const sunk = ride + body + cabinH - (looks[n]?.hat ? 0.32 : 0.16) - 1.6 * tall;
+      // The driver's hands go on the wheel; a passenger's rest in the lap.
+      person.userData.grip?.(n ? { x: 0.12, y: 1.02, z: 0.3 } : { x: 0.14, y: (ride + body + 0.07 - sunk) / tall, z: 0.4 / tall });
+      person.position.set(n ? -0.4 : 0.4, sunk, cabinZ - 0.16); // (his head just under the roof; his legs are down inside the body of the car)
       car.group.add(person);
       return person;
     });
@@ -125,6 +128,14 @@ export function buildCar(renderer, style, colour) {
   const trim = new THREE.MeshStandardMaterial({ color: 0xb3a892, roughness: 0.9 }); // pale upholstery, so that whoever is inside shows up against it
   part(trim, W - 0.34, 0.04, cabinL - 0.1, 0, deck + 0.005, cabinZ, 0);                                          // the floor of the cabin
   part(black, W - 0.4, 0.07, 0.22, 0, deck + 0.035, cabinZ + cabinL / 2 - 0.2, 0.02);                             // the dashboard
+  {
+    const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.016, 8, 20), black);
+    wheel.position.set(0.4, deck + 0.07, cabinZ + 0.26);
+    wheel.rotation.x = -0.45;                                                                                       // tilted back toward the driver
+    group.add(wheel);
+    const column = part(black, 0.035, 0.035, cabinL / 2 - 0.44, 0.4, deck + 0.035, cabinZ + 0.26 + (cabinL / 2 - 0.44) / 2, 0); // the column, back from the dashboard
+    column.rotation.x = 0.06;
+  }
   for (const side of [-1, 1]) part(trim, 0.46, Math.min(0.34, cabinH * 0.66), 0.1, side * 0.4, deck + Math.min(0.34, cabinH * 0.66) / 2, cabinZ - 0.36, 0.04); // the front seats' backs
   const screen = part(glass, W - 0.42, cabinH * 0.9, 0.05, 0, deck + cabinH / 2 - 0.02, cabinZ + cabinL / 2 - 0.05, 0.02);
   screen.rotation.x = -0.45;

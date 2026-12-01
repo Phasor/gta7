@@ -226,6 +226,27 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       return model;
     };
 
+    // Put somebody's two hands on something: each arm is bent, a joint at a time, until the hand is at the place
+    // given (x: how far out to each side, y: how high, z: how far in front, measured from between their feet).
+    const gripWith = (model, grip) => {
+      const hand = new THREE.Vector3(), joint = new THREE.Vector3(), goal = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), turn = new THREE.Quaternion();
+      for (const side of ['Left', 'Right']) {
+        const arm = model.getObjectByName(`${side}Arm`), fore = model.getObjectByName(`${side}ForeArm`), wrist = model.getObjectByName(`${side}Hand`);
+        if (!arm || !fore || !wrist) continue;
+        model.updateMatrixWorld(true);
+        wrist.getWorldPosition(hand);
+        goal.set((hand.x >= 0 ? 1 : -1) * grip.x, grip.y, grip.z);
+        for (let pass = 0; pass < 10; pass++) for (const bone of [fore, arm]) {
+          model.updateMatrixWorld(true);
+          wrist.getWorldPosition(hand);
+          bone.getWorldPosition(joint);
+          a.copy(hand).sub(joint); b.copy(goal).sub(joint);
+          if (a.lengthSq() < 1e-6 || b.lengthSq() < 1e-6) continue;
+          turnBoneBy(bone, turn.setFromUnitVectors(a.normalize(), b.normalize()));
+        }
+      }
+      model.updateMatrixWorld(true);
+    };
     // Somebody sitting in a car. n picks who; passenger: hands in the lap instead of on the wheel; hat: a brimmed hat (the player's own).
     npcs.makeSitter = (n, { passenger = false, hat = null } = {}) => {
       const kind = n % 2 ? kinds.woman : kinds.man, model = cloneSkinned(kind.scene);
@@ -244,6 +265,7 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
         crown.position.y = 0.21; brim.position.y = 0.165;
         head?.add(crown, brim);
       }
+      model.userData.grip = (grip) => gripWith(model, grip); // (the car tells them where its wheel is)
       return model;
     };
 
@@ -252,11 +274,10 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       const model = cloneSkinned(kinds.man.scene);
       model.traverse((part) => { if (part.isMesh) part.frustumCulled = false; });
       new THREE.AnimationMixer(model).clipAction(kinds.man.clips[0]).play().getMixer().update(0);
-      for (const side of ['Left', 'Right']) {
-        model.updateMatrixWorld(true);
-        const arm = model.getObjectByName(`${side}Arm`);
-        if (arm) { turnBoneBy(arm, swing.setFromAxisAngle(axis.set(0, 1, 0), (side === 'Left' ? -1 : 1) * 1.2)); model.updateMatrixWorld(true); turnBoneBy(arm, swing.setFromAxisAngle(axis.set(1, 0, 0), 0.55)); }
-      }
+      model.updateMatrixWorld(true);
+      const spine = model.getObjectByName('Spine');
+      if (spine) turnBoneBy(spine, swing.setFromAxisAngle(axis.set(1, 0, 0), 0.16)); // leaning in to the bars
+      gripWith(model, { x: 0.2, y: 0.93, z: 0.36 });                                  // a hand on each grip of the handlebars
       if (hat) {
         const felt = new THREE.MeshStandardMaterial({ color: hat, roughness: 0.85 }), head = model.getObjectByName('Head');
         const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.112, 0.1, 14), felt), brim = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.175, 0.014, 16), felt);
