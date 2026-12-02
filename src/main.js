@@ -29,7 +29,7 @@ import { createCourt, updateCourt } from './basketball.js';
 import { createSeaLife, updateSeaLife } from './sealife.js';
 import { createBank, setVaultDoor, VAULT_PEOPLE, portrait } from './bank.js';
 import { createDogs, updateDogs, findDogHit, dogNear, hurtDog, patDog } from './dogs.js';
-import { createTraffic, updateTraffic, createIslandTraffic, updateIslandTraffic } from './traffic.js';
+import { createTraffic, updateTraffic, createIslandTraffic, updateIslandTraffic, stopAhead } from './traffic.js';
 import { createMap, updateMap, toggleMap } from './map.js';
 import { createAirport, updateAirport, updatePlane, resetPlane, onJamaica } from './airport.js';
 import { createCuba } from './cuba.js';
@@ -267,6 +267,14 @@ const BEERS = [
   { key: 'beer', name: 'Bottle of beer', price: 3, amount: 1, blurb: 'Press 5 to drink one. Makes you wobbly' },
   { key: 'beer', name: 'Six-pack', price: 15, amount: 6, blurb: 'Six bottles' },
   { key: 'beer', name: 'Crate of beer', price: 50, amount: 24, blurb: '24 bottles. Enough for a party' },
+];
+// People doing things about town: some sitting on the benches outside the buildings (a few of them on their
+// phones), and some standing on the pavement, looking at a phone or waiting with a bag of shopping.
+const IDLE_NAMES = ['Nadia', 'Felix', 'Rosalind', 'Omar', 'Priya', 'Hector', 'Simone', 'Leon', 'Camila', 'Reggie', 'Ines', 'Dwayne', 'Mei', 'Curtis', 'Paloma', 'Stan', 'Zoe', 'Abel'];
+const idlers = [
+  ...city.benches.filter((_, i) => i % 3 === 1).slice(0, 10).map((bench, i) => ({ x: bench.x + (i % 2 ? 0.45 : -0.45), z: bench.z, facing: bench.facing, sits: true, phone: i % 3 === 0, woman: i % 2 === 0, skin: i % 4 === 1 ? 'dark' : i % 4 === 3 ? 'tan' : undefined, dye: [40, 150, 300, 200, 90][i % 5], name: IDLE_NAMES[i] })),
+  ...[[690, -10.4, 0], [742, 1.5, Math.PI], [588, -10.4, 0], [836, 1.5, Math.PI], [455, 1.5, Math.PI], [330, -10.4, 0], [220, 1.5, Math.PI], [876, -10.4, 0]].map(([x, z, facing], i) => (
+    { x, z, facing, phone: i % 2 === 0, bag: i % 2 ? [0xf2e6c0, 0xd9281e, 0x2f8fd0, 0x3fa85a][(i >> 1) % 4] : undefined, woman: i % 3 !== 0, skin: i % 3 === 1 ? 'dark' : undefined, dye: [300, 90, 200, 40][i % 4], name: IDLE_NAMES[10 + i] })),
 ];
 // Mirage, the nightclub: where its bar, its people and its music are.
 const MIRAGE = {
@@ -1600,9 +1608,11 @@ function landBlow(target, damage, shove) {
   if (!isBad(target) && !inRing(target)) commitCrime();
 }
 function updateMelee(dt, input) {
+  if (ill.leg && input.sprint && (input.x || input.z) && gameTime - (updateMelee.limpTold ?? -99) > 12) { updateMelee.limpTold = gameTime; toast('You cannot run: your leg is broken. See a doctor to have it set (P for the phone, then A calls an ambulance).'); }
   if (ill.leg) { input.sprint = false; input.jump = false; }                                              // a broken leg: no running, no jumping
   if (retch > 0) Object.assign(input, { x: 0, z: 0, sprint: false, jump: false, crouch: true });            // doubled over, being sick
   if (seaTrouble || trim || raceHold || (boarding && !driving)) Object.assign(input, { x: 0, z: 0, sprint: false, jump: false, crouch: false, lockFacing: true }); // in trouble in the sea: he can't swim on
+  if (boarding?.pose) Object.assign(input, boarding.pose); // (reaching for the door, stepping in, ducking under the roof)
   if (testView.has('kick')) input.kick = 1; // ?kick holds the leg out, for checking the pose
   if (kickTime > 0) {
     kickTime -= dt;
@@ -2059,6 +2069,7 @@ const barberShop = createBarber(scene, 643, -44, -Math.PI / 2);
 const DENT_PRICE = 10, MOST_DENTS = 12;
 const crumple = new THREE.MeshStandardMaterial({ color: 0x151617, roughness: 1 }), scuff = new THREE.MeshStandardMaterial({ color: 0x5a5d60, roughness: 0.9, metalness: 0.4 });
 function addDent(vehicle) {
+  if (Math.hypot(vehicle.group.position.x - player.group.position.x, vehicle.group.position.z - player.group.position.z) < 30) headsTurn();
   vehicle.dentAt = gameTime;
   sfx('crash');
   if ((vehicle.dents || 0) >= MOST_DENTS) return;
@@ -3042,6 +3053,7 @@ function hitScreen(car, byHim = true) {
   car.glass = (car.glass || 0) + 1;
   whereScreen(car, screenSpot);
   const near = Math.hypot(screenSpot.x - player.group.position.x, screenSpot.z - player.group.position.z) < 60;
+  if (near && byHim) headsTurn(18);
   if (car.glass === 1) { car.screen.material = crackedGlass; if (near) sfx('glass'); }
   else { // out it goes
     car.glass = 2;
@@ -3103,6 +3115,166 @@ function screenShot(from, way, reach) {
     if (off < 0.7) { nearest = along; best = car; }
   }
   return best;
+}
+
+// --- People react ---------------------------------------------------------------------------------------------
+// A gunshot sends everybody near running. A car coming at somebody makes them jump out of the way. And a
+// crash, or glass going, turns heads up and down the street.
+const DODGE = ['Watch it!', 'Hey! Slow down!', 'Are you blind?!', 'Whoa!', 'Maniac!'], GAWP = ['Whoa! Did you see that?', 'Somebody call the police!', 'What was that?!', 'Oh my God!', 'Is anybody hurt?'];
+const PANIC = ['HE HAS A GUN!', 'RUN!', 'Get down!', 'Somebody help!', 'Call the police!'];
+let dodgeTalk = 0;
+const bystanders = (range, from = player.group.position) => npcs.filter((one) => !one.away && one.state !== 'dead' && !one.officer && !one.gang && one.fighter === undefined && Math.hypot(one.group.position.x - from.x, one.group.position.z - from.z) < range && Math.abs(one.group.position.y - from.y) < 3);
+function shotsFired() {
+  bystanders(30).forEach((one, n) => {
+    if (one.state === 'chase' || one.state === 'strike' || one.state === 'mug') return; // (anybody already fighting him carries on)
+    if (one.temper === 'tough' || (one.temper === 'hothead' && Math.random() < 0.5)) { if (n < 3) speak(one, any(['Put that away, tough guy.', 'You do not scare me.', 'Somebody take that off him.']), 2.5); return; } // (not everybody runs)
+    scareNpc(one, 5 + Math.random() * 4);
+    if (n < 2 && Math.random() < 0.7) speak(one, any(PANIC), 2.5);
+  });
+}
+function headsTurn(range = 24) { // something loud has happened where he is
+  bystanders(range).forEach((one, n) => {
+    if (one.state !== 'idle' && one.state !== 'walk') return;
+    one.state = 'idle'; one.timer = 3 + Math.random() * 2; one.talkTime = 3 + Math.random() * 2; // they stop, and look
+    if (n < 2) setTimeout(() => { if (!one.away && one.state !== 'dead') speak(one, any(GAWP), 3); }, 300 + n * 700);
+  });
+}
+function updateReactions(dt) {
+  dodgeTalk -= dt;
+  if (!driving || truck.plane || Math.abs(truck.speed) < 4) return;
+  const car = truck.group.position, way = truck.speed > 0 ? 1 : -1, fx = Math.sin(truck.heading) * way, fz = Math.cos(truck.heading) * way, reach = 5 + Math.abs(truck.speed) * 0.7;
+  for (const one of npcs) {
+    if (one.away || one.state === 'dead' || one.officer) continue;
+    const at = one.group.position, dx = at.x - car.x, dz = at.z - car.z, ahead = dx * fx + dz * fz;
+    if (ahead < 0.5 || ahead > reach || Math.abs(at.y - car.y) > 2) continue;
+    const across = dx * fz - dz * fx;                            // how far to one side of the car's path they are
+    if (Math.abs(across) > 2.1) continue;
+    const side = across >= 0 ? 1 : -1, hop = 6.5 * dt;           // out of the way, to whichever side is nearer
+    at.x += fz * side * hop; at.z += -fx * side * hop;
+    one.group.rotation.y = Math.atan2(fz * side, -fx * side);
+    if (dodgeTalk <= 0 && Math.random() < 0.5) { dodgeTalk = 2.5; speak(one, any(DODGE), 2.2); }
+  }
+}
+
+// --- The ground ---------------------------------------------------------------------------------------------------
+// Nothing is new for long. The road has cracks, darker patches where it has been dug up and mended, oil stains
+// and manhole covers; grime gathers along the kerbs; the pavements are stained and spotted with old gum;
+// Jamaica's red road is rutted and pot-holed; and along the beach the sand is dark and wet where the sea has
+// been, with a line of weed left at the top of the tide.
+{
+  const paint = (w, h, draw) => { const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h; draw(canvas.getContext('2d'), w, h); const picture = new THREE.CanvasTexture(canvas); picture.colorSpace = THREE.SRGBColorSpace; return picture; };
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const lay = (picture, list, opacity = 1) => { // list: [x, y, z, width, length, turn]
+    const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: picture, transparent: true, opacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }), list.length);
+    const at = new THREE.Matrix4(), turn = new THREE.Quaternion(), where = new THREE.Vector3(), size = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    list.forEach(([x, y, z, w, l, spin], i) => mesh.setMatrixAt(i, at.compose(where.set(x, y, z), turn.setFromAxisAngle(up, spin), size.set(w, 1, l))));
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 1;
+    mesh.onBeforeRender = () => mesh.material.color.setScalar(0.25 + 0.75 * daylight.value); // (they darken at night with everything else)
+    scene.add(mesh);
+  };
+  const crack = paint(128, 128, (ink) => { ink.strokeStyle = 'rgba(12,12,12,0.85)'; ink.lineCap = 'round'; for (let n = 0; n < 3; n++) { let x = rnd(20, 108), y = rnd(10, 30), a = rnd(1.1, 2.0); ink.lineWidth = rnd(1.2, 2.4); ink.beginPath(); ink.moveTo(x, y); for (let step = 0; step < 9; step++) { a += rnd(-0.6, 0.6); x += Math.cos(a) * 11; y += Math.sin(a) * 11; ink.lineTo(x, y); if (step === 4) { ink.stroke(); ink.lineWidth *= 0.6; ink.beginPath(); ink.moveTo(x, y); } } ink.stroke(); } });
+  const patch = paint(64, 64, (ink) => { ink.fillStyle = 'rgba(22,22,24,0.62)'; ink.fillRect(3, 3, 58, 58); ink.strokeStyle = 'rgba(10,10,10,0.8)'; ink.lineWidth = 2; ink.strokeRect(3, 3, 58, 58); for (let n = 0; n < 160; n++) { ink.fillStyle = `rgba(${n % 2 ? 70 : 0},${n % 2 ? 70 : 0},${n % 2 ? 70 : 0},0.2)`; ink.fillRect(rnd(4, 58), rnd(4, 58), 2, 2); } });
+  const stain = paint(64, 64, (ink) => { for (let n = 0; n < 7; n++) { const x = rnd(18, 46), y = rnd(18, 46), r = rnd(7, 17), blot = ink.createRadialGradient(x, y, 0, x, y, r); blot.addColorStop(0, 'rgba(8,8,10,0.55)'); blot.addColorStop(1, 'rgba(8,8,10,0)'); ink.fillStyle = blot; ink.fillRect(0, 0, 64, 64); } });
+  const cover = paint(64, 64, (ink) => { ink.fillStyle = '#34363a'; ink.beginPath(); ink.arc(32, 32, 30, 0, 7); ink.fill(); ink.strokeStyle = '#17181a'; ink.lineWidth = 3; ink.beginPath(); ink.arc(32, 32, 28, 0, 7); ink.stroke(); ink.lineWidth = 2; for (let n = -3; n <= 3; n++) { ink.beginPath(); ink.moveTo(12, 32 + n * 6); ink.lineTo(52, 32 + n * 6); ink.stroke(); } });
+  const grime = paint(64, 16, (ink) => { const fade = ink.createLinearGradient(0, 0, 0, 16); fade.addColorStop(0, 'rgba(20,18,14,0.6)'); fade.addColorStop(1, 'rgba(20,18,14,0)'); ink.fillStyle = fade; ink.fillRect(0, 0, 64, 16); for (let n = 0; n < 40; n++) { ink.fillStyle = 'rgba(10,10,8,0.35)'; ink.fillRect(rnd(0, 64), rnd(0, 7), rnd(1, 4), rnd(1, 3)); } });
+  const gum = paint(64, 64, (ink) => { for (let n = 0; n < 9; n++) { ink.fillStyle = `rgba(${n % 3 ? 40 : 225},${n % 3 ? 38 : 220},${n % 3 ? 34 : 210},${n % 3 ? 0.4 : 0.55})`; ink.beginPath(); ink.arc(rnd(6, 58), rnd(6, 58), rnd(1.5, 4), 0, 7); ink.fill(); } const x = rnd(20, 44), y = rnd(20, 44), blot = ink.createRadialGradient(x, y, 0, x, y, 20); blot.addColorStop(0, 'rgba(60,50,40,0.3)'); blot.addColorStop(1, 'rgba(60,50,40,0)'); ink.fillStyle = blot; ink.fillRect(0, 0, 64, 64); });
+  const rut = paint(64, 64, (ink) => { const x = 32, y = 32, hole = ink.createRadialGradient(x, y, 2, x, y, 28); hole.addColorStop(0, 'rgba(70,24,10,0.75)'); hole.addColorStop(0.6, 'rgba(110,40,16,0.4)'); hole.addColorStop(1, 'rgba(110,40,16,0)'); ink.fillStyle = hole; ink.fillRect(0, 0, 64, 64); });
+  const wet = paint(32, 64, (ink) => { const fade = ink.createLinearGradient(0, 0, 32, 0); fade.addColorStop(0, 'rgba(120,96,58,0)'); fade.addColorStop(0.55, 'rgba(120,96,58,0.42)'); fade.addColorStop(1, 'rgba(96,78,48,0.62)'); ink.fillStyle = fade; ink.fillRect(0, 0, 32, 64); });
+  const weed = paint(32, 128, (ink) => { for (let n = 0; n < 60; n++) { ink.fillStyle = `rgba(${rnd(30, 70)},${rnd(50, 80)},${rnd(20, 40)},0.75)`; ink.fillRect(12 + Math.sin(n * 0.4) * 5 + rnd(-3, 3), rnd(0, 128), rnd(1, 4), rnd(1, 3)); } });
+  const ROAD = 0.088, onRoad = () => [rnd(-300, 930), ROAD, rnd(-7.1, -1.9)];
+  lay(crack, Array.from({ length: 150 }, () => [...onRoad(), rnd(1.6, 4.2), rnd(1.6, 4.2), rnd(0, 6.28)]));
+  lay(patch, Array.from({ length: 70 }, () => [...onRoad(), rnd(1.4, 2.6), rnd(2, 6), Math.PI / 2]));
+  lay(stain, Array.from({ length: 110 }, () => [...onRoad(), rnd(0.7, 2), rnd(0.7, 2), rnd(0, 6.28)]));
+  lay(cover, Array.from({ length: 24 }, (_, n) => [-280 + n * 51, ROAD, n % 2 ? -3.1 : -5.9, 0.8, 0.8, rnd(0, 6.28)]));
+  lay(grime, [[315, ROAD, -7.32, 1230, 0.45, 0], [315, ROAD, -1.68, 1230, 0.45, Math.PI]], 0.9);
+  lay(gum, Array.from({ length: 260 }, () => { const far = Math.random() < 0.5; return [rnd(150, 900), 0.062, far ? rnd(0.6, 5) : rnd(-14, -9.6), rnd(0.8, 2.2), rnd(0.8, 2.2), rnd(0, 6.28)]; }));
+  // Jamaica's road: ruts and pot-holes along every stretch of it.
+  const island = airport.islandRoad, holes = [];
+  for (let i = 0; i < island.length - 1; i++) { const [ax, az] = island[i], [bx, bz] = island[i + 1], long = Math.hypot(bx - ax, bz - az); for (let n = 0; n < long / 6; n++) { const t = Math.random(), off = rnd(-2.6, 2.6), sideways = Math.abs(bx - ax) > Math.abs(bz - az); holes.push([ax + (bx - ax) * t + (sideways ? 0 : off), 0.72, az + (bz - az) * t + (sideways ? off : 0), rnd(0.8, 2.4), rnd(0.8, 2.4), rnd(0, 6.28)]); } }
+  lay(rut, holes);
+  // The beach: wet sand at the water's edge, and a tide line of weed above it.
+  const shore = seaParts.shoreX;
+  {
+    const fade = paint(64, 4, (ink) => { const run = ink.createLinearGradient(0, 0, 64, 0); run.addColorStop(0, '#000000'); run.addColorStop(0.45, '#8a8a8a'); run.addColorStop(1, '#ffffff'); ink.fillStyle = run; ink.fillRect(0, 0, 64, 4); });
+    const wetSand = new THREE.Mesh(new THREE.PlaneGeometry(9, 700).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x6f5a38, alphaMap: fade, transparent: true, opacity: 0.9, roughness: 0.06, metalness: 0.15, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+    wetSand.position.set(shore - 3.6, 0.158, 0);
+    wetSand.renderOrder = 1;
+    scene.add(wetSand);
+  }
+  // Cuba: the old cobbles of La Habana are cracked, stained and patched, like any street that has seen sixty years of sun.
+  const habana = () => [rnd(2603, 2737), 0.712, rnd(-921, -915)];
+  lay(crack, Array.from({ length: 34 }, () => [...habana(), rnd(1.4, 3.4), rnd(1.4, 3.4), rnd(0, 6.28)]));
+  lay(stain, Array.from({ length: 40 }, () => [...habana(), rnd(0.8, 2.2), rnd(0.8, 2.2), rnd(0, 6.28)]));
+  lay(patch, Array.from({ length: 12 }, () => [...habana(), rnd(1.2, 2.2), rnd(1.6, 3.6), Math.PI / 2]));
+  lay(stain, Array.from({ length: 16 }, () => [rnd(2748.6, 2753.4), 0.712, rnd(-915, -842), rnd(0.8, 2.2), rnd(0.8, 2.2), rnd(0, 6.28)]));
+  lay(gum, Array.from({ length: 40 }, () => [rnd(2664, 2686), 0.714, rnd(-912, -896), rnd(0.8, 2), rnd(0.8, 2), rnd(0, 6.28)])); // and the plaza's paving
+  lay(weed, Array.from({ length: 60 }, (_, n) => [shore - 5.6 + Math.sin(n * 1.7) * 0.5, 0.16, -345 + n * 11.6, 0.7, 11.8, 0]));
+}
+
+// --- Roads in the rain, and in the heat ---------------------------------------------------------------------
+// Over every road lies a thin sheet that is usually invisible. After rain it is water: the road goes dark, shines,
+// mirrors the sky, glints in the sun, and stands in puddles that the raindrops ring. It dries over a few minutes.
+// On a hot, sunny afternoon it is heat instead: far down the road the tarmac turns to a shimmering silver
+// mirage of sky, and nearer to it sparkles.
+const roadSheen = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5,
+  uniforms: { time: { value: 0 }, wet: { value: 0 }, heat: { value: 0 }, rain: { value: 0 }, daylight, skyTint: sky.material.uniforms.horizon, sunDir: sky.material.uniforms.sunDir },
+  vertexShader: /* glsl */ `
+    varying vec3 vWorld;
+    void main() { vec4 world = modelMatrix * vec4(position, 1.0); vWorld = world.xyz; gl_Position = projectionMatrix * viewMatrix * world; }`,
+  fragmentShader: /* glsl */ `
+    uniform float time, wet, heat, rain, daylight;
+    uniform vec3 skyTint, sunDir;
+    varying vec3 vWorld;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+    void main() {
+      vec3 toEye = cameraPosition - vWorld;
+      float dist = length(toEye);
+      vec3 v = toEye / dist;
+      vec2 p = vWorld.xz;
+      float graze = 1.0 - clamp(v.y, 0.0, 1.0);                      // 0 looking straight down, 1 along the road
+      // Wet: a film everywhere, and puddles in the hollows.
+      float puddle = smoothstep(0.5, 0.66, noise(p * 0.3) * 0.7 + noise(p * 1.1) * 0.3);
+      float film = wet * (0.4 + 0.6 * puddle);
+      // Raindrops ringing the puddles.
+      vec2 cell = floor(p * 1.6), where = fract(p * 1.6) - 0.5;
+      float age = fract(time * 1.3 + hash(cell) * 7.0), ring = smoothstep(0.035, 0.0, abs(length(where + (vec2(hash(cell + 3.0), hash(cell + 9.0)) - 0.5) * 0.5) - age * 0.42)) * (1.0 - age) * rain;
+      vec3 n = normalize(vec3((noise(p * 2.6 + time * 0.5) - 0.5) * 0.12 * wet + ring * 0.4, 1.0, (noise(p * 2.6 - time * 0.4 + 9.0) - 0.5) * 0.12 * wet));
+      float fresnel = pow(graze, 2.6);
+      float glint = pow(max(dot(reflect(-sunDir, n), v), 0.0), 70.0);
+      vec3 col = mix(vec3(0.012, 0.013, 0.017), skyTint * 0.62, 0.08 + 0.92 * fresnel) * daylight + vec3(1.0, 0.94, 0.82) * glint * 1.4 * daylight + ring * 0.1 * daylight;
+      float alpha = film * (0.55 + 0.38 * fresnel) + ring * 0.14 * wet;
+      // Hot: a mirage of sky lying on the road in the distance, wobbling; and sparks of light off the grit nearer to.
+      float mirage = heat * smoothstep(0.9, 0.975, graze) * smoothstep(12.0, 40.0, dist);
+      float wobble = 0.72 + 0.28 * sin(p.x * 0.5 + p.y * 0.9 + time * 4.0 + noise(p * 0.7 + time * 0.8) * 6.0);
+      float hot = mirage * wobble * 0.9;
+      float spark = heat * step(0.992, hash(floor(p * 24.0) + floor(time * 5.0))) * pow(max(dot(reflect(-sunDir, vec3(0.0, 1.0, 0.0)), v), 0.0), 5.0) * smoothstep(40.0, 6.0, dist);
+      col = mix(col, skyTint * 1.12 * daylight, hot / (alpha + hot + 0.0001)) + vec3(1.0, 0.97, 0.9) * spark;
+      gl_FragColor = vec4(col, clamp(max(alpha, hot) + spark * 0.8, 0.0, 0.94));
+    }`,
+});
+{
+  const sheet = (cx, cz, wide, long, y) => { const mesh = new THREE.Mesh(new THREE.PlaneGeometry(wide, long).rotateX(-Math.PI / 2), roadSheen); mesh.position.set(cx, y, cz); mesh.renderOrder = 2; mesh.frustumCulled = false; scene.add(mesh); };
+  sheet(315, -4.5, 1230, 6, 0.094);                                   // Palm Ave and Miami's main street
+  sheet(624, -10.5, 6, 89, 0.096);                                    // Brew St
+  const island = airport.islandRoad;
+  for (let i = 0; i < island.length - 1; i++) { const [ax, az] = island[i], [bx, bz] = island[i + 1], flatways = Math.abs(bx - ax) > Math.abs(bz - az); sheet((ax + bx) / 2, (az + bz) / 2, flatways ? Math.abs(bx - ax) + 7 : 7, flatways ? 7 : Math.abs(bz - az) + 7, 0.73); } // Jamaica's road
+  sheet(2670, -918, 138, 7, 0.722);                                   // La Habana's street
+  sheet(2751, -889, 7, 62, 0.722);                                    // ...and the road to Cuba's airstrip
+}
+let roadWet = 0;
+function updateRoadSheen(dt) {
+  const raining = storm > 0.15;
+  roadWet = THREE.MathUtils.clamp(roadWet + (raining ? dt / 10 : -dt / 170), 0, 1); // wet within ten seconds of the rain starting; nearly three minutes to dry
+  const sunny = weatherOf(day) !== 'hurricane' && !raining && roadWet < 0.05;
+  const hot = sunny ? THREE.MathUtils.smoothstep(hourNow, 10, 12.5) * (1 - THREE.MathUtils.smoothstep(hourNow, 15.5, 17.5)) * (weatherOf(day) === 'sunny' ? 1 : 0.5) : 0;
+  const u = roadSheen.uniforms;
+  u.time.value = gameTime;
+  u.wet.value = testView.has('wet') ? Number(testView.get('wet')) || 1 : roadWet;
+  u.rain.value = testView.has('wet') ? 1 : raining ? Math.min(1, storm * 1.5) : 0;
+  u.heat.value = testView.has('heat') ? 1 : testView.has('wet') ? 0 : hot;
 }
 
 // --- Drains ---------------------------------------------------------------------------------------------------
@@ -3865,7 +4037,13 @@ function updateTaxi(dt) {
     let turn = Math.atan2(dx, dz) - car.rotation.y;
     turn = Math.atan2(Math.sin(turn), Math.cos(turn));
     car.rotation.y += THREE.MathUtils.clamp(turn, -2.4 * dt, 2.4 * dt);
-    const want = Math.min(testView.has('taxi') ? 60 : 19, Math.abs(turn) > 0.5 ? 5 : 19, last ? 2 + left * 1.5 : 8 + left);
+    let want = Math.min(testView.has('taxi') ? 60 : 19, Math.abs(turn) > 0.5 ? 5 : 19, last ? 2 + left * 1.5 : 8 + left);
+    if (cab.stop.land === 'main' && Math.abs(Math.cos(car.rotation.y)) < 0.5 && !testView.has('taxi')) { // on the main street the cab stops at red lights, and behind whatever is in front of it
+      const way = Math.sin(car.rotation.y) > 0 ? 1 : -1;
+      let room = stopAhead(spot.x + way * 2.3, way, cab.speed);
+      for (const other of traffic) if (other.active && other.dir === way) { const along = (other.group.position.x - spot.x) * way; if (along > 0 && along - 6 < room) room = Math.max(0, along - 6); }
+      want = Math.min(want, room * 1.3);
+    }
     cab.speed += THREE.MathUtils.clamp(want - cab.speed, -16 * dt, 7 * dt);
     const step = Math.min(left, cab.speed * dt);
     spot.x += Math.sin(car.rotation.y) * step; spot.z += Math.cos(car.rotation.y) * step;
@@ -4299,7 +4477,7 @@ function carDoor(car) {
       piece(paint, 0.05, cabinH * 0.72, 0.06, -0.12, deck + cabinH / 2 - 0.02, -long + 0.03); // the window frame's back edge
       piece(paint, 0.05, 0.05, long, -0.12, deck + cabinH * 0.84, -long / 2);          // ...and its top
     }
-    piece(chrome, 0.03, 0.03, 0.14, 0.03, deck - 0.12, -long + 0.22);                // the handle
+    hinge.userData.handle = piece(chrome, 0.03, 0.03, 0.14, 0.03, deck - 0.12, -long + 0.22);                // the handle
   } else {
     // Anything else (the pickup, a patrol car): measure it, and make a door to suit.
     const keep = [car.group.position.clone(), car.group.quaternion.clone()];
@@ -4311,7 +4489,7 @@ function carDoor(car) {
     piece(paint, 0.05, waist - sill, long, 0, (waist + sill) / 2, -long / 2);
     piece(glassy, 0.035, (roof - waist) * 0.8, long * 0.88, -0.08, waist + (roof - waist) * 0.45, -long / 2);
     piece(paint, 0.05, 0.05, long, -0.08, waist + (roof - waist) * 0.88, -long / 2);
-    piece(chrome, 0.03, 0.03, 0.14, 0.03, waist - 0.1, -long + 0.22);
+    hinge.userData.handle = piece(chrome, 0.03, 0.03, 0.14, 0.03, waist - 0.1, -long + 0.22);
   }
   hinge.visible = false; // (shut, it is simply part of the car's side)
   hinge.userData.swing = 0;
@@ -4319,7 +4497,8 @@ function carDoor(car) {
   car.door = hinge;
   return hinge;
 }
-const BOARD = { walk: 0.35, open: 0.8, climb: 1.2, shut: 1.65 }; // when each part of getting in is over, in seconds
+const BOARD = { walk: 0.4, reach: 0.75, open: 1.35, shut: 2.2, done: 2.75 }; // when each part of getting in is over, in seconds
+const boardSpots = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
 function updateBoarding(dt) {
   if (testView.has('smash') && !updateBoarding.smashed && player.bones && screenInReach()) { updateBoarding.smashed = true; for (let n = 0; n < (Number(testView.get('smash')) || 1); n++) hitScreen(screenInReach() || vehicles[1]); console.log('TEST glass ' + vehicles.map((one) => one.glass || 0).join('')); } // ?smash=2 breaks the nearest windscreen
   // He can be seen at the wheel of whatever car he is driving: hat and all.
@@ -4343,31 +4522,50 @@ function updateBoarding(dt) {
     if (s > 0 && s - dt <= 0) sfx('land');
   }
   if (!boarding) return;
-  const { car } = boarding, door = carDoor(car), there = car.group.position, here = player.group.position;
+  const { car } = boarding, door = carDoor(car), there = car.group.position, here = player.group.position, B = BOARD;
   const before = boarding.time;
   boarding.time += dt;
-  const t = boarding.time, doorX = there.x + Math.cos(car.heading) * 1.75, doorZ = there.z - Math.sin(car.heading) * 1.75, facing = Math.atan2(there.x - doorX, there.z - doorZ);
-  door.visible = t > BOARD.walk;
-  door.rotation.y = -1.15 * (t < BOARD.open ? ease(BOARD.walk, BOARD.open, t) : 1 - ease(BOARD.climb, BOARD.shut, t));
-  if (t < BOARD.walk) { // to the door, turning to face it
-    const u = ease(0, BOARD.walk, t);
-    here.x = boarding.from.x + (doorX - boarding.from.x) * u; here.z = boarding.from.z + (doorZ - boarding.from.z) * u;
-    let turn = facing - boarding.turned; turn = Math.atan2(Math.sin(turn), Math.cos(turn));
-    player.group.rotation.y = boarding.turned + turn * u;
-  } else if (t < BOARD.open) { here.x = doorX; here.z = doorZ; player.group.rotation.y = facing; }
-  else if (t < BOARD.climb) { // in he goes
-    const u = ease(BOARD.open, BOARD.climb, t);
-    here.x = doorX + (there.x - doorX) * u * 0.8; here.z = doorZ + (there.z - doorZ) * u * 0.8;
-    player.group.rotation.y = facing;
-    if (before < BOARD.open) sfx('door');
-  }
-  if (t >= BOARD.climb && !driving) { // he is in the seat: the engine starts
+  if (testView.has('boardhold')) boarding.time = Math.min(boarding.time, Number(testView.get('boardhold'))); // ?boardhold=1.2 stops him part-way in, to look at
+  const t = boarding.time, rx = Math.cos(car.heading), rz = -Math.sin(car.heading), fx = Math.sin(car.heading), fz = Math.cos(car.heading); // the car's right, and its front
+  const spot = (out, along, into) => into.set(there.x + rx * out + fx * along, there.y, there.z + rz * out + fz * along);
+  const stand = spot(1.62, -0.72, boardSpots[0]), seat = spot(0.78, -0.3, boardSpots[1]);            // beside the door, clear of its swing; and half-way onto the seat
+  const handle = (door.userData.handle || door).getWorldPosition(boardSpots[2]);
+  door.visible = t > B.reach;
+  door.rotation.y = -1.15 * (t < B.shut ? ease(B.reach + 0.3, B.open, t) : 1 - ease(B.shut, B.done, t));
+  const pose = boarding.pose = { reach: null, step: 0, crouch: false };
+  const faceCar = Math.atan2(handle.x - stand.x, handle.z - stand.z);
+  const turnTo = (angle, amount) => { let turn = angle - player.group.rotation.y; turn = Math.atan2(Math.sin(turn), Math.cos(turn)); player.group.rotation.y += turn * Math.min(1, amount); };
+  if (t < B.walk) { // up to the door
+    const u = ease(0, B.walk, t);
+    here.x = boarding.from.x + (stand.x - boarding.from.x) * u; here.z = boarding.from.z + (stand.z - boarding.from.z) * u;
+    turnTo(faceCar, 8 * dt);
+  } else if (t < B.open + 0.15) { // his left hand goes out to the handle, takes it, and draws the door open
+    here.x = stand.x; here.z = stand.z;
+    turnTo(faceCar, 8 * dt);
+    pose.reach = { at: handle, hand: 'L', amount: ease(B.walk, B.reach + 0.25, t) * (1 - ease(B.open - 0.05, B.open + 0.15, t)) };
+    if (before < B.reach + 0.3 && t >= B.reach + 0.3) sfx('door');
+  } else if (t < B.shut) { // round the door and in: left foot first, ducking under the roof
+    const u = ease(B.open + 0.15, B.shut, t);
+    here.x = stand.x + (seat.x - stand.x) * u; here.z = stand.z + (seat.z - stand.z) * u;
+    turnTo(car.heading, 6 * dt);
+    pose.step = Math.sin(Math.min(1, u * 1.25) * Math.PI) * 0.9 + 0.35 * u;
+    pose.crouch = u > 0.35;
+  } else if (t < B.done) { // half in the seat, he reaches back for the door and pulls it to
+    here.x = seat.x; here.z = seat.z;
+    turnTo(car.heading, 8 * dt);
+    pose.crouch = true;
+    pose.step = 0.35;
+    pose.reach = { at: handle, hand: 'R', amount: Math.min(1, (t - B.shut) * 6) * (1 - ease(B.done - 0.12, B.done, t)) };
+  } else { // shut: he is in, and the engine starts
+    door.visible = false;
+    door.rotation.y = 0;
+    sfx('land');
     truck = car;
     driving = true;
     setEngine(car, true);
     player.group.visible = false;
+    boarding = null;
   }
-  if (t >= BOARD.shut) { door.visible = false; door.rotation.y = 0; sfx('land'); boarding = null; }
 }
 function toggleDriving() {
   const here = player.group.position;
@@ -4649,6 +4847,7 @@ const npcs = createNpcs(scene, MAP_SIZE / 2, testView.has('npc') ? new THREE.Vec
    cuba.barman, ...cuba.people,                                    // the barman on the plaza in Cuba
    ...airport.builders,                            // the two builders in Kingston
    airport.police.officer, ...airport.police.prisoners, // Kingston's desk sergeant and the four prisoners in its cells
+   ...idlers,                                      // people sitting on benches, on their phones, waiting with shopping
    MIRAGE.barman, ...MIRAGE.people,                // the barman, the dancers and the drinkers in Mirage
    ...football.spots,                              // the five footballers on the pitch inside the track
    airport.track.coach, ...airport.track.runners,  // the coach and the five other sprinters at the track
@@ -4831,6 +5030,7 @@ function step(dt) {
   if ((nextRound || ((shotQueued || testView.has('fire')) && burstLeft <= 0 && player.aim > 0.8)) && fireGun(gun, aimPoint, hitsGround)) {
     shotQueued = false;
     if (gun.kind === 'camo' && !nextRound) { burstLeft = 9; burstWait = 0.07; }
+    shotsFired();
     { const pane = screenShot(camera.position, aimDir, Math.min(struck ? struck.distance : 300, gun.range || 120)); if (pane) hitScreen(pane); }
     // It also drops shop staff, guards and prisoners: whoever is nearest the line of fire.
     const staff = gun.kind === 'camo' && !(struck && struck.distance <= gun.range) ? (npcs.cashiers || []).find((one) => {
@@ -5113,6 +5313,8 @@ function step(dt) {
   updateIllness(dt);
   updateSmuggle();
   notePlace(dt);
+  updateRoadSheen(dt);
+  updateReactions(dt);
   updateArrivals(dt);
   updateTaxi(dt);
   updateScooters();

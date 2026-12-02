@@ -4,13 +4,103 @@
 // for people, parked cars and each other, and hoot if they are held up.
 import * as THREE from 'three';
 import { buildCar, seatPeople } from './cars.js';
+import { label } from './store.js';
 
 const LANES = { 1: -3.0, [-1]: -6.0 };            // heading +X keeps to the far lane, heading -X to the near one
 const ROAD_FROM = -330, ROAD_TO = 915;            // the stretch of road they use
 const KINDS = [['saloon', 'grey saloon', 0x8f9396], ['saloon', 'red saloon', 0xa8281e], ['taxi', 'taxi', 0xf2c21e], ['jeep', 'green 4x4', 0x2f5a3a], ['saloon', 'black saloon', 0x1b1c1e],
   ['muscle', 'blue muscle car', 0x2456c9], ['saloon', 'silver saloon', 0xc9ccd0], ['sports', 'white sports car', 0xf2f0ea], ['taxi', 'taxi', 0xf2c21e], ['jeep', 'white 4x4', 0xeeeeea], ['convertible', 'yellow convertible', 0xffd21a], ['convertible', 'blue convertible', 0x2a7fd0]];
 
+// --- Junctions, traffic lights and signs -------------------------------------------------------------------
+// Two junctions (Brew St, and the airport road) and two pedestrian crossings, each with lights. A light is green
+// for fifteen seconds, amber for three, and red for twelve. Everything that drives itself stops at a red one.
+const SIGNALS = [{ x: 624, half: 8, offset: 0 }, { x: 416, half: 8, offset: 11 }, { x: 300, half: 4, offset: 5, crossing: true }, { x: 760, half: 4, offset: 19, crossing: true }];
+const CYCLE = 30;
+let signalClock = 0;
+const lightOf = (signal) => { const t = (signalClock + signal.offset) % CYCLE; return t < 15 ? 'green' : t < 18 ? 'amber' : 'red'; };
+// How far ahead the stop line is that something at x, going this way, has to stop at (Infinity: nothing to stop for).
+export function stopAhead(x, dir, speed = 8) {
+  let room = Infinity;
+  for (const signal of SIGNALS) {
+    const along = (signal.x - dir * signal.half - x) * dir;
+    if (along < -1 || along > 70) continue;
+    const light = lightOf(signal);
+    if (light === 'green' || (light === 'amber' && along < speed * 0.9)) continue; // (too close to stop on amber: it goes through)
+    room = Math.min(room, Math.max(0, along));
+  }
+  return room;
+}
+function createSignals(scene) {
+  const flat = (color, roughness = 0.6, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, ...extra });
+  const steel = flat(0x3a3f44, 0.5, { metalness: 0.5 }), housing = flat(0x16181a, 0.7), white = flat(0xe8e6de, 0.8);
+  const box = (material, w, h, d, x, y, z) => { const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material); mesh.position.set(x, y, z); mesh.castShadow = true; scene.add(mesh); return mesh; };
+  const paint = (w, d, x, z) => { box(white, w, 0.012, d, x, 0.091, z).castShadow = false; };
+  for (const signal of SIGNALS) {
+    signal.lamps = [];
+    for (const dir of [1, -1]) {
+      const line = signal.x - dir * signal.half, kerb = dir > 0 ? -1.3 : -7.65, lane = LANES[dir];
+      paint(0.4, 2.9, line + dir * 0.3, lane);                                                   // the stop line
+      // A post on the kerb with an arm out over the lane, and the lights hanging from it facing the cars.
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 5.4, 10), steel);
+      post.position.set(line, 2.7, kerb);
+      post.castShadow = true;
+      scene.add(post);
+      box(steel, 0.1, 0.1, Math.abs(lane - kerb) + 0.3, line, 5.3, (lane + kerb) / 2);
+      for (const [hy, hz] of [[4.75, lane], [2.9, kerb]]) {                                      // one over the road, and a second lower down on the post
+        box(housing, 0.26, 0.98, 0.34, line, hy, hz);
+        ['red', 'amber', 'green'].forEach((colour, n) => {
+          const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.05, 14), new THREE.MeshBasicMaterial({ color: 0x111111 }));
+          lamp.rotation.z = Math.PI / 2;
+          lamp.position.set(line - dir * 0.14, hy + 0.3 - n * 0.3, hz);
+          scene.add(lamp);
+          signal.lamps.push({ lamp, colour });
+          box(housing, 0.16, 0.03, 0.26, line - dir * 0.2, hy + 0.42 - n * 0.3, hz);            // a hood over each lamp
+        });
+      }
+    }
+    // Zebra crossings: one in the middle of a pedestrian crossing, one on each side of a junction.
+    for (const cx of signal.crossing ? [signal.x] : [signal.x - signal.half + 2.6, signal.x + signal.half - 2.6]) for (let z = -7.2; z < -1.7; z += 0.9) paint(2.6, 0.45, cx, z);
+  }
+  // Signs along the road, on the right-hand kerb for the traffic they face.
+  const sign = (x, dir, picture, wide, tall, high = 2.5) => {
+    const z = dir > 0 ? -1.3 : -7.65, turn = dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, high + tall / 2, 8), steel);
+    pole.position.set(x, (high + tall / 2) / 2, z);
+    scene.add(pole);
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(wide, tall), new THREE.MeshBasicMaterial({ map: picture, transparent: true, alphaTest: 0.5 }));
+    const back = new THREE.Mesh(new THREE.PlaneGeometry(wide, tall), new THREE.MeshBasicMaterial({ map: picture, color: 0x4a4e52, transparent: true, alphaTest: 0.5 }));
+    face.position.set(x - dir * 0.045, high, z); face.rotation.y = turn;
+    back.position.set(x - dir * 0.04, high, z); back.rotation.y = turn + Math.PI;
+    scene.add(face, back);
+  };
+  const drawn = (w, h, draw) => { const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h; draw(canvas.getContext('2d'), w, h); const picture = new THREE.CanvasTexture(canvas); picture.colorSpace = THREE.SRGBColorSpace; return picture; };
+  const words = (ink, lines, size, x, y, gap, colour) => { ink.fillStyle = colour; ink.textAlign = 'center'; ink.textBaseline = 'middle'; lines.forEach((line, n) => { ink.font = `bold ${Array.isArray(size) ? size[n] : size}px Arial, sans-serif`; ink.fillText(line, x, y + n * gap); }); };
+  const limit = drawn(128, 160, (ink, w, h) => { ink.fillStyle = '#f4f4f0'; ink.fillRect(0, 0, w, h); ink.strokeStyle = '#16181c'; ink.lineWidth = 6; ink.strokeRect(6, 6, w - 12, h - 12); words(ink, ['SPEED', 'LIMIT', '30'], [26, 26, 64], w / 2, 34, 30, '#16181c'); ink.font = 'bold 64px Arial'; });
+  const diamond = (lines) => drawn(160, 160, (ink, w) => { ink.translate(w / 2, w / 2); ink.rotate(Math.PI / 4); ink.fillStyle = '#f2c21e'; ink.fillRect(-54, -54, 108, 108); ink.strokeStyle = '#16181c'; ink.lineWidth = 5; ink.strokeRect(-48, -48, 96, 96); ink.rotate(-Math.PI / 4); words(ink, lines, 22, 0, -(lines.length - 1) * 12, 24, '#16181c'); });
+  const stop = drawn(160, 160, (ink, w) => { ink.fillStyle = '#c41f1f'; ink.beginPath(); for (let k = 0; k < 8; k++) ink.lineTo(w / 2 + Math.cos(Math.PI / 8 + k * Math.PI / 4) * 78, w / 2 + Math.sin(Math.PI / 8 + k * Math.PI / 4) * 78); ink.fill(); ink.strokeStyle = '#fff'; ink.lineWidth = 6; ink.beginPath(); for (let k = 0; k <= 8; k++) ink.lineTo(w / 2 + Math.cos(Math.PI / 8 + k * Math.PI / 4) * 68, w / 2 + Math.sin(Math.PI / 8 + k * Math.PI / 4) * 68); ink.stroke(); words(ink, ['STOP'], 48, w / 2, w / 2 + 2, 0, '#fff'); });
+  for (const x of [-250, 60, 200, 470, 700]) sign(x, 1, limit, 0.6, 0.75);
+  for (const x of [880, 690, 520, 330, 120, -150]) sign(x, -1, limit, 0.6, 0.75);
+  const lightsAhead = diamond(['SIGNAL', 'AHEAD']), people = diamond(['PED', 'XING']);
+  for (const signal of SIGNALS) for (const dir of [1, -1]) sign(signal.x - dir * (signal.half + 32), dir, signal.crossing ? people : lightsAhead, 0.95, 0.95, 2.6);
+  sign(398, 1, label('AIRPORT', 'NEXT LEFT', '#1a6a3a', '#ffffff', 256, 128), 1.5, 0.75, 2.9);
+  sign(434, -1, label('AIRPORT', 'NEXT RIGHT', '#1a6a3a', '#ffffff', 256, 128), 1.5, 0.75, 2.9);
+  // Stop signs where Brew St comes out onto the main road from each side.
+  for (const [x, z, turn] of [[627.6, -9.4, Math.PI], [620.4, 0.4, 0]]) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 2.9, 8), steel);
+    pole.position.set(x, 1.45, z);
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.8), new THREE.MeshBasicMaterial({ map: stop, transparent: true, alphaTest: 0.5, side: THREE.DoubleSide }));
+    face.position.set(x, 2.5, z + (turn ? -0.045 : 0.045)); face.rotation.y = turn;
+    scene.add(pole, face);
+  }
+}
+const LAMP = { red: [0xff2a1a, 0x3a0a08], amber: [0xffb01a, 0x3a2a08], green: [0x2aff5a, 0x083a14] };
+function updateSignals(dt) {
+  signalClock += dt;
+  for (const signal of SIGNALS) { const now = lightOf(signal); for (const { lamp, colour } of signal.lamps || []) lamp.material.color.setHex(LAMP[colour][colour === now ? 0 : 1]); }
+}
+
 export function createTraffic(scene, renderer, count = 10) {
+  createSignals(scene);
   const traffic = [];
   let made = 0;
   // One more car for the pool (also used to replace one the player has stolen).
@@ -31,6 +121,7 @@ export function createTraffic(scene, renderer, count = 10) {
 // blockers: things in the road to stop for: [{ x, z, r }].
 // onHoot(car): called when a held-up driver sounds the horn.
 export function updateTraffic(traffic, dt, view, blockers, onHoot) {
+  updateSignals(dt);
   const nearRoad = Math.abs(view.z + 4.5) < 130;
   for (const car of traffic) {
     const position = car.group.position;
@@ -65,14 +156,18 @@ export function updateTraffic(traffic, dt, view, blockers, onHoot) {
     };
     for (const blocker of blockers) ahead(blocker.x, blocker.z, blocker.r);
     for (const other of traffic) if (other !== car && other.active && other.dir === car.dir) ahead(other.group.position.x, other.group.position.z, 2.3);
+    // A red light (or an amber one it has time to stop for): it pulls up at the stop line.
+    const line = stopAhead(position.x + car.dir * 2.3, car.dir, car.speed), atLight = line < gap - 4.5;
+    if (atLight) gap = line + 4.5;
     car.stun = Math.max(0, car.stun - dt);
     const want = car.stun > 0 ? 0 : gap < 4.5 ? 0 : Math.min(car.cruise, (gap - 4.5) * 1.1);
+    car.tailPaint?.color.setHex(want < car.speed - 0.4 || car.speed < 0.3 ? 0xff3a2a : 0x8a1410); // brake lights
     car.speed += Math.max(-16 * dt, Math.min(4.5 * dt, want - car.speed));
     car.speed = Math.max(0, car.speed);
     position.x += car.dir * car.speed * dt;
     for (const wheel of car.spinners) wheel.rotation.x += car.speed * dt / 0.34;
     // Held up for a while: the horn.
-    car.wait = car.speed < 0.5 && car.stun <= 0 ? car.wait + dt : 0;
+    car.wait = car.speed < 0.5 && car.stun <= 0 && !atLight ? car.wait + dt : 0; // (nobody hoots at a red light)
     if (car.wait > 2.2) { car.wait = -2.5 - Math.random() * 3; onHoot?.(car); }
   }
 }

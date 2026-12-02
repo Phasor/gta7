@@ -592,6 +592,28 @@ export function updatePlayer(player, input, cameraYaw, dt, halfMap) {
     turnBoneBy(b.foreArmL, aimTurn.slerpQuaternions(NO_TURN, aimTurn.clone(), s));
   }
 
+  // Reaching for something with one hand (a car door's handle): input.reach is { at, amount, hand }. The arm is
+  // bent to it a joint at a time, forearm first, so the elbow stays crooked: nobody opens a door with a straight arm.
+  if (input.reach?.amount > 0.01) {
+    const [upper, fore, hand] = input.reach.hand === 'R' ? [b.armR, b.foreArmR, b.handR] : [b.armL, b.foreArmL, b.handL];
+    hand.getWorldPosition(jointSpot);
+    fistTarget.copy(jointSpot).lerp(input.reach.at, Math.min(1, input.reach.amount)); // (part of the way there, while the hand is still going out or coming back)
+    for (let pass = 0; pass < 5; pass++) for (const bone of [fore, upper]) {
+      hand.getWorldPosition(jointSpot);
+      bone.getWorldPosition(shoulderSpot);
+      limbDirection.copy(jointSpot).sub(shoulderSpot);
+      aimDirection.copy(fistTarget).sub(shoulderSpot);
+      if (limbDirection.lengthSq() < 1e-6 || aimDirection.lengthSq() < 1e-6) continue;
+      turnBoneBy(bone, aimTurn.setFromUnitVectors(limbDirection.normalize(), aimDirection.normalize()));
+    }
+  }
+  // Stepping up and in with the left foot: the knee lifts and the foot goes forward.
+  if (input.step > 0.01) {
+    sideways.set(1, 0, 0).applyQuaternion(group.quaternion);
+    turnBone(b.thighL, sideways, -1.05 * input.step);
+    turnBone(b.shinL, sideways, 0.95 * input.step);
+  }
+
   // A kick: his right knee comes up, then the leg snaps out straight in front, and he leans back.
   if (input.kick > 0.01) {
     const k = input.kick;

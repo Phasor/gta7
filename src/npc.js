@@ -27,13 +27,44 @@ const NAMES = ['Maria', 'Dave', 'Carmen', 'Earl', 'Lucia', 'Hank', 'Rosa', 'Bobb
 // The crowd: 36 ordinary people. They are not tied to one place. Instead they are always
 // somewhere on the pavements near the player (see "The crowd" below), so wherever he goes
 // there are people about, and nobody far away has to be worked out or drawn.
+// Every one of them is different: their own clothes, shoes, hair and skin (one of nine outfits for the men and nine
+// for the women), their own height and build, perhaps glasses, a hat, a moustache or earrings; and their own temper.
+const TEMPERS = ['calm', 'timid', 'hothead', 'friendly', 'grumpy', 'tough'];
 const PEOPLE = Array.from({ length: 36 }, (_, i) => ({
   kind: i % 2 ? 'man' : 'woman',
   clothes: CITY_HUES[(i * 2 + (i % 2)) % 5],
-  height: 0.94 + (i * 7 % 11) * 0.012,
+  look: Math.floor(i / 2) % 9,
+  face: i,
+  height: 0.9 + (i * 7 % 11) * 0.016,
+  build: 0.92 + (i * 5 % 9) * 0.026,
+  temper: TEMPERS[(i * 5 + Math.floor(i / 6)) % 6],
   stream: true,
   name: NAMES[i],
 }));
+const LOOKS = {
+  man: [
+    { top: 0xd9281e, bottom: 0x2a3f6a, shoes: 0xf2f0ea, hair: 0x1a1410 },
+    { top: 0xf4f2ea, bottom: 0x8a7a5a, shoes: 0x6b4a30, hair: 0x6a4a24, skin: 'tan' },
+    { top: 0x2f8fd0, bottom: 0x16181c, shoes: 0x16181c, hair: 0xd9b866 },
+    { top: 0xffd21a, bottom: 0x3a4a2a, shoes: 0xd9281e, hair: 0x16181c, skin: 'dark' },
+    { top: 0x3fa85a, bottom: 0xd9d2c0, shoes: 0x2a5fb0, hair: 0xb0522a },
+    { top: 0x22252b, bottom: 0x4a5568, shoes: 0xf2f0ea, hair: 0x9a9a9a },
+    { top: 0xff8a3a, bottom: 0x2a3f6a, shoes: 0x6b4a30, hair: 0x3a2414, skin: 'dark' },
+    { top: 0x8a4fd0, bottom: 0x16181c, shoes: 0xf2f0ea, hair: 0x1a1410, skin: 'tan' },
+    { top: 0x3fe0d8, bottom: 0xf4f2ea, shoes: 0x8a7a5a, hair: 0xe6e2d8 },
+  ],
+  woman: [
+    { top: 0xff5fa2, bottom: 0x2a3f6a, shoes: 0xf2f0ea, hair: 0x3a2414 },
+    { top: 0xf4f2ea, bottom: 0xd9281e, shoes: 0xd9281e, hair: 0x16181c, skin: 'dark' },
+    { top: 0x3fa8ff, bottom: 0xf4f2ea, shoes: 0x8a7a5a, hair: 0xe0c070 },
+    { top: 0xffd21a, bottom: 0x16181c, shoes: 0x16181c, hair: 0xb0522a },
+    { top: 0x2fb3a8, bottom: 0x6a4a8a, shoes: 0xf2f0ea, hair: 0x1a1410, skin: 'tan' },
+    { top: 0xd9281e, bottom: 0x4a5568, shoes: 0x16181c, hair: 0xd9d4cc },
+    { top: 0x8a4fd0, bottom: 0xd9d2c0, shoes: 0x6b4a30, hair: 0x6a4a24, skin: 'dark' },
+    { top: 0xff8a3a, bottom: 0x2a5f3a, shoes: 0xf2c230, hair: 0x16181c },
+    { top: 0x16181c, bottom: 0xff5fa2, shoes: 0xff5fa2, hair: 0xc04a8a, skin: 'tan' },
+  ],
+};
 
 const WALK_SPEED = 1.4;
 const RUN_SPEED = 4.2;
@@ -116,6 +147,114 @@ function recolour(material, degrees) {
   return copy;
 }
 
+// Which part of the body each bit of somebody's picture belongs to: 1 shoes, 2 legs, 3 head, 4 the top half.
+// (Everybody is one mesh with one picture wrapped round it, so this is worked out from which bone moves each triangle.)
+const regionMasks = new Map();
+function regionMask(part, w, h, flip) {
+  const key = `${part.geometry.uuid}:${w}`;
+  if (regionMasks.has(key)) return regionMasks.get(key);
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+  const g = part.geometry, uv = g.attributes.uv, index = g.index, bone = g.attributes.skinIndex, weight = g.attributes.skinWeight, bones = part.skeleton?.bones || [];
+  const regionOf = (v) => {
+    let best = 0, most = -1;
+    for (let k = 0; k < 4; k++) { const wgt = weight.getComponent(v, k); if (wgt > most) { most = wgt; best = bone.getComponent(v, k); } }
+    const name = bones[best]?.name || '';
+    return /Foot|Toe/.test(name) ? 1 : /Leg|Hips/.test(name) ? 2 : /Head|Neck|Eye/.test(name) ? 3 : 4;
+  };
+  const count = index ? index.count : uv.count;
+  for (let n = 0; n < count; n += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => (index ? index.getX(n + k) : n + k)), region = Math.max(regionOf(a), regionOf(b) === regionOf(c) ? regionOf(b) : 0) || regionOf(a);
+    ctx.fillStyle = ctx.strokeStyle = `rgb(${region * 50},0,0)`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (const v of [a, b, c]) { const x = uv.getX(v) * w, y = (flip ? 1 - uv.getY(v) : uv.getY(v)) * h; if (v === a) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+  const data = ctx.getImageData(0, 0, w, h).data, regions = new Uint8Array(w * h);
+  for (let i = 0; i < regions.length; i++) { const id = Math.round(data[i * 4] / 50); regions[i] = Math.abs(data[i * 4] - id * 50) < 10 ? id : 0; }
+  regionMasks.set(key, regions);
+  return regions;
+}
+// Somebody's own outfit: the top, the legs and the shoes each dyed their own colour (keeping the folds and shading
+// of the cloth), the hair its own colour, and the skin its own tone.
+const dressed = new Map();
+function dress(part, person) {
+  const material = part.material, image = material.map?.image, look = LOOKS[person.kind]?.[person.look];
+  if (!image || !look || !part.geometry.attributes.skinIndex) return recolour(material, person.clothes);
+  const key = `${material.uuid}:${person.kind}:${person.look}`;
+  if (dressed.has(key)) return dressed.get(key);
+  const w = Math.min(1024, image.width), h = Math.round(image.height * w / image.width);
+  const regions = regionMask(part, w, h, material.map.flipY);
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(image, 0, 0, w, h);
+  const pixels = ctx.getImageData(0, 0, w, h), d = pixels.data;
+  // What each pixel is: 0 leave alone, 1 shoes, 2 legs' cloth, 3 hair, 4 the top's cloth, 5 skin.
+  const what = new Uint8Array(w * h), sum = [0, 0, 0, 0, 0], many = [0, 0, 0, 0, 0];
+  for (let i = 0; i < what.length; i++) {
+    const region = regions[i];
+    if (!region) continue;
+    const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], high = Math.max(r, g, b), low = Math.min(r, g, b), lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const warm = r > g && g >= b && high >= 70 && high - low >= 18;
+    let kind = region;
+    if (region === 3) kind = lum < 0.3 || (!warm && lum < 0.5) ? 3 : warm ? 5 : 0;      // on the head: hair and eyebrows, skin, or (teeth, eyes) left alone
+    else if (region !== 1 && warm && lum >= 0.3) kind = 5;                              // bare arms, hands, neck, legs
+    what[i] = kind;
+    if (kind && kind < 5) { sum[kind] += lum; many[kind]++; }
+  }
+  const tones = [null, look.shoes, look.bottom, look.hair, look.top].map((hex) => (hex === undefined || hex === null ? null : new THREE.Color(hex))), skin = SKIN[look.skin];
+  for (let i = 0; i < what.length; i++) {
+    const kind = what[i];
+    if (!kind) continue;
+    if (kind === 5) { if (skin) { d[i * 4] *= skin[0]; d[i * 4 + 1] *= skin[1]; d[i * 4 + 2] *= skin[2]; } continue; }
+    const tone = tones[kind];
+    if (!tone) continue;
+    const lum = (0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]) / 255, mean = sum[kind] / Math.max(1, many[kind]) || 0.3;
+    const f = Math.min(1.5, Math.max(0.14, lum / mean * 0.8)) * 255;                      // as light or dark as it was, compared with the rest of that garment
+    d[i * 4] = Math.min(255, tone.r * f); d[i * 4 + 1] = Math.min(255, tone.g * f); d[i * 4 + 2] = Math.min(255, tone.b * f);
+  }
+  ctx.putImageData(pixels, 0, 0);
+  const map = new THREE.CanvasTexture(canvas);
+  Object.assign(map, { flipY: material.map.flipY, colorSpace: material.map.colorSpace, wrapS: material.map.wrapS, wrapT: material.map.wrapT });
+  const copy = material.clone();
+  copy.map = map;
+  dressed.set(key, copy);
+  return copy;
+}
+// Things that make one face different from the next: glasses or sunglasses, a moustache, a hat, earrings.
+function addFace(model, person) {
+  const head = model.getObjectByName('Head'), i = person.face;
+  if (!head) return;
+  const flat = (color, roughness = 0.6, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, ...extra });
+  const wear = (geometry, material, x, y, z) => { const mesh = new THREE.Mesh(geometry, material); mesh.position.set(x, y, z); head.add(mesh); return mesh; };
+  const hairTone = LOOKS[person.kind][person.look].hair;
+  if (i % 5 === 1) { // sunglasses
+    const dark = flat(0x0c0d10, 0.15, { metalness: 0.6 });
+    for (const side of [-1, 1]) { wear(new THREE.BoxGeometry(0.052, 0.034, 0.012), dark, side * 0.034, 0.088, 0.112); wear(new THREE.BoxGeometry(0.008, 0.008, 0.11), dark, side * 0.068, 0.092, 0.06); }
+    wear(new THREE.BoxGeometry(0.02, 0.008, 0.01), dark, 0, 0.096, 0.112);
+  } else if (i % 7 === 2) { // glasses
+    const wire = flat(0x2a2a2e, 0.3, { metalness: 0.7 });
+    for (const side of [-1, 1]) { wear(new THREE.TorusGeometry(0.024, 0.004, 6, 16), wire, side * 0.034, 0.088, 0.112); wear(new THREE.BoxGeometry(0.006, 0.006, 0.11), wire, side * 0.064, 0.09, 0.06); }
+    wear(new THREE.BoxGeometry(0.02, 0.005, 0.005), wire, 0, 0.092, 0.112);
+  }
+  if (person.kind === 'man' && i % 3 === 0) wear(new THREE.BoxGeometry(0.062, 0.014, 0.02), flat(hairTone, 0.9), 0, 0.034, 0.108);  // a moustache
+  if (person.kind === 'woman' && i % 4 === 0) for (const side of [-1, 1]) wear(new THREE.TorusGeometry(0.018, 0.004, 6, 12), flat(0xe6b83a, 0.3, { metalness: 0.8 }), side * 0.082, 0.04, 0.012); // gold hoops
+  const cloth = [0xd9281e, 0x2a5fb0, 0xf4f2ea, 0x16181c, 0x3fa85a, 0xffd21a][i % 6];
+  if (i % 9 === 4) {        // a baseball cap
+    wear(new THREE.SphereGeometry(0.118, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), flat(cloth, 0.8), 0, 0.125, 0.005);
+    wear(new THREE.BoxGeometry(0.14, 0.01, 0.1), flat(cloth, 0.8), 0, 0.14, 0.14);
+  } else if (i % 9 === 7) { // a straw sun hat
+    wear(new THREE.CylinderGeometry(0.24, 0.25, 0.012, 20), flat(0xe6c86a, 0.95), 0, 0.185, 0.01);
+    wear(new THREE.CylinderGeometry(0.105, 0.115, 0.09, 16), flat(0xe6c86a, 0.95), 0, 0.23, 0.01);
+    wear(new THREE.CylinderGeometry(0.117, 0.117, 0.022, 16), flat(cloth, 0.8), 0, 0.198, 0.01);
+  } else if (i % 9 === 0 && i) { // a woolly hat
+    wear(new THREE.SphereGeometry(0.124, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), flat(cloth, 1), 0, 0.118, 0.0);
+  }
+}
 // A copy of a material with the skin made darker: 'dark' or 'tan'. Clothes are left as they are.
 const SKIN = { dark: [0.4, 0.36, 0.34], tan: [0.72, 0.64, 0.56] };
 function reskin(material, tone) {
@@ -145,7 +284,7 @@ function reskin(material, tone) {
 }
 // The crowd are darker-skinned while they are on Jamaica, and as they were on the mainland.
 function setSkin(npc, island) {
-  if (!!npc.island === island) return;
+  if (npc.ownSkin || !!npc.island === island) return; // (somebody with their own skin tone keeps it)
   npc.island = island;
   npc.model.traverse((part) => {
     if (!part.isMesh) return;
@@ -295,6 +434,16 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       if (cashierSpot.uniform) addUniform(model); // the police desk officer
       else model.traverse((part) => { if (part.isMesh) part.material = recolour(part.material, cashierSpot.dye || (cashierSpot.prisoner ? 'prison' : cashierSpot.lifeguard ? 'lifeguard' : cashierSpot.drinker ? [40, 150, 300][(cashierSpot.x | 0) % 3] : 330)); });
       if (cashierSpot.skin) model.traverse((part) => { if (part.isMesh) part.material = reskin(part.material, cashierSpot.skin); });
+      if (cashierSpot.phone) { // a phone in the right hand
+        const phone = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.14, 0.012), new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.3, emissive: 0x3a6a8a, emissiveIntensity: 0.6 }));
+        phone.position.set(0, 0.1, 0.04);
+        model.getObjectByName('RightHand')?.add(phone);
+      }
+      if (cashierSpot.bag) { // a shopping bag hanging from the left hand
+        const bag = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.3, 0.1), new THREE.MeshStandardMaterial({ color: cashierSpot.bag, roughness: 0.9 }));
+        bag.position.set(0, 0.27, 0.02);
+        model.getObjectByName('LeftHand')?.add(bag);
+      }
       if (cashierSpot.drinker) { // a bottle in the right hand
         const bottle = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.03, 0.22, 10), new THREE.MeshStandardMaterial({ color: 0x5a3414, roughness: 0.25 }));
         bottle.position.set(0, 0.1, 0.05);
@@ -358,8 +507,9 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
     people.forEach((person, i) => {
       const { scene: body, clips } = kinds[person.kind];
       const model = cloneSkinned(body);
-      model.scale.setScalar(person.height);
-      model.traverse((part) => { if (part.isMesh) part.material = recolour(part.material, person.clothes); });
+      model.scale.set(person.height * (person.build || 1), person.height, person.height * (person.build || 1));
+      model.traverse((part) => { if (part.isMesh) part.material = person.stream ? dress(part, person) : recolour(part.material, person.clothes); });
+      if (person.stream) addFace(model, person);
 
       const tilt = new THREE.Group();   // tips over when they fall
       tilt.add(model);
@@ -385,6 +535,9 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
         home: person.home ? new THREE.Vector3(person.home[0], 0, person.home[1]) : null,
         target: new THREE.Vector3(), pace: 0, strikeTime: 0, struck: false, still: false,
         stream: !!person.stream, name: person.name, chatter: 4 + Math.random() * 25, tone: i % 3 ? 'dark' : 'tan',
+        temper: person.temper, friendly: person.temper === 'friendly', ownSkin: !!LOOKS[person.kind]?.[person.look]?.skin && !!person.stream,
+        stride: person.stream ? { calm: 1, timid: 1.12, hothead: 1.2, friendly: 0.9, grumpy: 0.82, tough: 1.05 }[person.temper] : 1,
+        maxHealth: person.temper === 'tough' ? 170 : person.temper === 'timid' ? 80 : HEALTH,
       };
       if (person.fighter !== undefined) { // a boxer: gloves on, and he stays in his corner
         npc.fighter = person.fighter;
@@ -741,6 +894,20 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       turnBoneBy(cashier.cb.foreR, swing.setFromAxisAngle(side, -1.75 * cashier.drink));
       turnBoneBy(cashier.cb.head, swing.setFromAxisAngle(side, -0.25 * cashier.drink));
     }
+    if (cashier.spot?.sits && !held && cashier.dead <= 0) { // sitting on a bench: thighs out in front, shins down, hands on the knees
+      cashier.legs ??= ['LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg'].map((name) => cashier.group.getObjectByName(name));
+      cashier.group.position.y = cashier.home.y - 0.44;
+      const side = axis.set(1, 0, 0).applyQuaternion(cashier.group.quaternion);
+      for (let k = 0; k < 4; k++) if (cashier.legs[k]) turnBoneBy(cashier.legs[k], swing.setFromAxisAngle(side, k < 2 ? -1.5 : 1.5));
+      if (!cashier.spot.phone) for (const [upper, fore] of [[cashier.cb.armL, cashier.cb.foreL], [cashier.cb.armR, cashier.cb.foreR]]) { turnBoneBy(upper, swing.setFromAxisAngle(side, -0.45)); turnBoneBy(fore, swing.setFromAxisAngle(side, -0.5)); }
+      else { turnBoneBy(cashier.cb.armL, swing.setFromAxisAngle(side, -0.45)); turnBoneBy(cashier.cb.foreL, swing.setFromAxisAngle(side, -0.5)); }
+    }
+    if (cashier.spot?.phone && !held && !scared && cashier.dead <= 0) { // looking at a phone: it is held up in front of the chest, head bowed over it, thumb going
+      const side = axis.set(1, 0, 0).applyQuaternion(cashier.group.quaternion), thumb = Math.sin(performance.now() * 0.006 + cashier.home.x) * 0.04;
+      turnBoneBy(cashier.cb.armR, swing.setFromAxisAngle(side, -0.5));
+      turnBoneBy(cashier.cb.foreR, swing.setFromAxisAngle(side, -1.45 + thumb));
+      turnBoneBy(cashier.cb.head, swing.setFromAxisAngle(side, 0.38));
+    }
     if (cashier.spot?.dancer && !held && !scared) { // dancing: bouncing on the beat, turning this way and that, arms going
       const beat = performance.now() * 0.001 * Math.PI * 2 * (122 / 60) + cashier.home.x * 2.3, style = Math.floor(Math.abs(cashier.home.x * 7)) % 3;
       cashier.group.position.y = cashier.home.y + Math.abs(Math.sin(beat / 2)) * 0.07;
@@ -823,7 +990,8 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
     // Passers-by say something now and then when he is close, and cry out at the sight of a gun.
     npc.chatter -= dt;
     if (!npc.gang && npc.fighter === undefined && playerDistance < 7 && npc.chatter <= 0 && npcs.quiet <= 0 && (npc.state === 'idle' || npc.state === 'walk')) {
-      speak(npc, pick(npcs.threat ? SCARED : npc.lane?.island ? (position.z < -500 ? CUBAN : ISLAND) : AMBIENT));
+      speak(npc, pick(npcs.threat ? SCARED : npc.lane?.island ? (position.z < -500 ? CUBAN : ISLAND) : npc.temper && Math.random() < 0.6 ? MOODS[npc.temper] : AMBIENT));
+      if (npc.temper === 'friendly') npc.chatter = 8 + Math.random() * 12; else if (npc.temper === 'grumpy' || npc.temper === 'timid') npc.chatter = 30 + Math.random() * 40; // (some never stop talking; some hardly start)
       npc.chatter = 18 + Math.random() * 30;
       npcs.quiet = 3.5;
     }    let pace = 0;       // 0 standing, 1 walking, 2 running
@@ -945,8 +1113,8 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
           heading = way;
           if (!onJamaica(position.x, position.z, 0.95)) { position.x = beforeX; position.z = beforeZ; npc.timer = 0; } // never into the sea
         } else {
-          position.x += dx / distance * WALK_SPEED * dt;
-          position.z += dz / distance * WALK_SPEED * dt;
+          position.x += dx / distance * WALK_SPEED * (npc.stride || 1) * dt; // (everybody walks at their own pace)
+          position.z += dz / distance * WALK_SPEED * (npc.stride || 1) * dt;
           heading = Math.atan2(dx, dz);
         }
         pushOut(position, 0.35);
@@ -1088,7 +1256,7 @@ function joinCrowd(npc, view) {
     npc.tilt.rotation.set(0, 0, 0);
     npc.tilt.position.y = 0;
     if (npc.deathPose) { for (const { bone, from } of npc.deathPose) bone.quaternion.copy(from); npc.deathPose = null; }
-    Object.assign(npc, { health: HEALTH, state: 'idle', timer: Math.random() * 2, fall: 0, away: false, first: false, lane, nextLane: null,
+    Object.assign(npc, { health: npc.maxHealth ?? HEALTH, state: 'idle', timer: Math.random() * 2, fall: 0, away: false, first: false, lane, nextLane: null,
       dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false });
     npc.group.position.copy(spot);
     npc.group.rotation.y = lane.area ? Math.random() * Math.PI * 2 : lane.along === 'x' ? npc.dir * Math.PI / 2 : (npc.dir > 0 ? 0 : Math.PI);
@@ -1165,6 +1333,23 @@ function endChat(chat) {
 const ISLAND = ['Wah gwaan?', 'Everyting irie, mon.', 'One love.', 'Respect, bredda.', 'Bless up.', 'Ya mon.', 'No problem, mon.', 'Mi deh yah.', 'Walk good.', 'Big up yuhself.', 'Soon come.', 'Yuh try di jerk chicken yet?', 'Di mountains dem look sweet today.', 'Welcome to yard!', 'Likkle more.', 'Irie.'];
 const CUBAN = ['¡Hola!', '¿Qué bolá?', 'Buenos días, amigo.', 'Bienvenido a Cuba.', '¡Qué calor!', 'You like the old cars, eh?', 'Best coffee in the world, at the plaza.', '¡Oye!', 'Tranquilo, tranquilo.', 'Dominoes tonight, you coming?', '¡Vamos!', 'Hasta luego.'];
 const SCARED = ['He\'s got a gun!', 'Don\'t shoot!', 'Whoa, whoa, easy!', 'Somebody call the police!', 'Please, I have kids!', 'Put that thing away!'];
+// What each sort of person says as he goes by...
+const MOODS = {
+  calm: ['Morning.', 'Nice day for it.', 'No rush.', 'Take it easy.', 'Lovely evening.'],
+  timid: ['Oh! Sorry.', 'Excuse me, sorry.', 'I do not want any trouble.', 'Um. Hello.', 'Sorry, sorry.'],
+  hothead: ['What are YOU looking at?', 'Move it.', 'Got a problem?', 'Out of my way.', 'Do not push your luck.'],
+  friendly: ['Hey there! Lovely day!', 'How are you doing?', 'Love the hat!', 'Have a great one!', 'Hi! Hi! Good to see you!', 'You look well!'],
+  grumpy: ['Hmph.', 'Kids today.', 'This town has gone downhill.', 'Too hot. Too loud.', 'Mind where you are walking.', 'Typical.'],
+  tough: ['Yeah?', 'Keep walking.', 'Seen worse.', 'Nothing scares me.', 'Try me.'],
+};
+// ...and what he says when somebody hits him.
+const HIT_BACK = {
+  timid: ['Please! Do not hurt me!', 'HELP! Somebody help!', 'Take whatever you want!', 'Leave me alone!'],
+  hothead: ['YOU ARE DEAD!', 'I will tear your head off!', 'Big mistake, pal. BIG mistake!', 'Come here, you little...'],
+  tough: ['Is that all you have got?', 'My turn.', 'You should not have done that.'],
+  grumpy: ['Right. That does it.', 'I have had enough of people like you!'],
+  friendly: ['Hey! What was that for?!', 'I thought we were getting on!'],
+};
 const ANGRY = ['What is WRONG with you?!', 'Oh, you want some?!', 'Come here!', 'You picked the wrong one, pal!', 'That\'s it!'];
 // The nearest living person in front of him, close enough to speak to.
 export function findListener(npcs, position, facing) {
@@ -1237,7 +1422,7 @@ export function replyTo(who, said, friends = []) {
       if (!who.name) return { text: 'Mi a work, mon. Later.' };
       if (friends.includes(who.name)) return { text: 'Wi a bredren already! Call mi any time.' };
       if (who.saidNo) return { text: 'Mi seh no already, mon.' };
-      if (Math.random() < (who.friendly ? 0.92 : 0.5)) return { text: pick(['Ya mon! Bredren fi life. Tek mi number.', 'Yes I! Wi a friend now.', 'Irie. Call mi any time.']), friend: true };
+      if (Math.random() < (who.friendly ? 0.92 : who.temper === 'grumpy' ? 0.12 : who.temper === 'timid' || who.temper === 'tough' ? 0.3 : 0.5)) return { text: pick(['Ya mon! Bredren fi life. Tek mi number.', 'Yes I! Wi a friend now.', 'Irie. Call mi any time.']), friend: true };
       who.saidNo = true;
       return { text: pick(['Nah, mon.', 'Mi nuh know yuh so.', 'Mi have nuff friend already.']) };
     }
@@ -1265,7 +1450,7 @@ export function replyTo(who, said, friends = []) {
     if (!who.name) return { text: 'I am working. Maybe another time.' };
     if (friends.includes(who.name)) return { text: 'We are already friends! Call me any time.' };
     if (who.saidNo) return { text: 'I already said no.' };
-    if (Math.random() < (who.friendly ? 0.92 : 0.5)) return { text: pick(['Yes! Friends. Here is my number.', 'Sure, why not. Call me some time.', 'Yeah, alright. Friends.', 'I would like that. Put my number in your phone.']), friend: true };
+    if (Math.random() < (who.friendly ? 0.92 : who.temper === 'grumpy' ? 0.12 : who.temper === 'timid' || who.temper === 'tough' ? 0.3 : 0.5)) return { text: pick(['Yes! Friends. Here is my number.', 'Sure, why not. Call me some time.', 'Yeah, alright. Friends.', 'I would like that. Put my number in your phone.']), friend: true };
     who.saidNo = true;
     return { text: pick(['No.', 'Uh... no thanks.', 'I have enough friends.', 'I do not really know you.']) };
   }
@@ -1505,9 +1690,11 @@ export function scareNpc(npc, seconds) {
 export function provokeNpc(npc) {
   if (npc.state === 'dead' || npc.state === 'strike' || npc.officer) return; // (officers just arrest you)
   if (npc.gang) { npc.crew.alert = 25; return; } // hurt one and the whole gang turns on you
-  if (npc.fighter === undefined) speak(npc, pick(ANGRY));
+  // What they do about it depends on who they are: the timid run, a hothead will not let it go, and most give up after a bit.
+  if (npc.temper === 'timid' && !npc.armed) { speak(npc, pick(HIT_BACK.timid)); npc.talkTime = 0; npc.state = 'flee'; npc.timer = 9; return; }
+  if (npc.fighter === undefined) speak(npc, pick(HIT_BACK[npc.temper] || ANGRY));
   npc.state = 'chase';
-  npc.timer = 12; // seconds before they give up the chase
+  npc.timer = { hothead: 30, tough: 20, grumpy: 15, friendly: 7 }[npc.temper] || 12; // seconds before they give up the chase
 }
 
 // A bullet fired from `shooterPosition` has hit this NPC. Returns true if it killed them.

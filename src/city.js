@@ -27,9 +27,23 @@ function facade(style, wallHex, glassCss) {
     ctx.fillStyle = css(wallHex);
     ctx.fillRect(0, 0, size, size);
     speckle(ctx, size, 6000, 0.035);
+    // Paint is never one even colour: it is mottled where it went on thick and thin, faded in patches by the sun,
+    // darker where the damp gets in, and crazed with hairline cracks.
+    for (let i = 0; i < 46; i++) {
+      const x = Math.random() * size, y = Math.random() * size, r = 40 + Math.random() * 110, blot = ctx.createRadialGradient(x, y, 0, x, y, r), light = Math.random() < 0.5;
+      blot.addColorStop(0, `rgba(${light ? '255,250,235' : '50,42,34'},${0.05 + Math.random() * 0.07})`);
+      blot.addColorStop(1, `rgba(${light ? '255,250,235' : '50,42,34'},0)`);
+      ctx.fillStyle = blot;
+      ctx.fillRect(0, 0, size, size);
+    }
+    for (let i = 0; i < 7; i++) { ctx.fillStyle = `rgba(255,252,240,${0.05 + Math.random() * 0.06})`; ctx.fillRect(Math.random() * size, Math.random() * size, 30 + Math.random() * 90, 20 + Math.random() * 70); } // sun-faded patches
     for (let i = 0; i < 14; i++) { // rain streaks and weathering
       ctx.fillStyle = `rgba(60,50,40,${0.03 + Math.random() * 0.05})`;
       ctx.fillRect(Math.random() * size, 0, 2 + Math.random() * 5, size);
+    }
+    if (style !== 'glass') {
+      ctx.strokeStyle = 'rgba(40,34,28,0.22)'; ctx.lineWidth = 0.8;
+      for (let i = 0; i < 9; i++) { let x = Math.random() * size, y = Math.random() * size, a = Math.random() * 6.28; ctx.beginPath(); ctx.moveTo(x, y); for (let step = 0; step < 6; step++) { a += (Math.random() - 0.5) * 1.2; x += Math.cos(a) * 9; y += Math.sin(a) * 9; ctx.lineTo(x, y); } ctx.stroke(); }
     }
     for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
       const x = col * cell, y = row * cell;
@@ -55,8 +69,16 @@ function facade(style, wallHex, glassCss) {
       }
       const wide = style === 'condo';
       const wx = x + (wide ? 7 : 17), wy = y + 12, ww = wide ? 50 : 30, wh = wide ? 40 : 38;
-      ctx.fillStyle = 'rgba(0,0,0,0.22)';             // shadow under the lintel and sill
-      ctx.fillRect(wx - 3, wy + wh, ww + 6, 4);
+      const drip = ctx.createLinearGradient(0, wy + wh, 0, y + cell);          // the stain that runs down from every sill
+      drip.addColorStop(0, 'rgba(45,38,30,0.2)'); drip.addColorStop(1, 'rgba(45,38,30,0)');
+      ctx.fillStyle = drip;
+      ctx.fillRect(wx + 1, wy + wh + 4, 4, y + cell - wy - wh - 4); ctx.fillRect(wx + ww - 5, wy + wh + 4, 4, y + cell - wy - wh - 4);
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';             // the opening in the wall: dark all round, where the wall's thickness shows
+      ctx.fillRect(wx - 5, wy - 5, ww + 10, wh + 10);
+      ctx.fillStyle = 'rgba(255,255,255,0.3)';        // ...its bottom ledge and one side catch the light
+      ctx.fillRect(wx - 5, wy + wh + 1, ww + 10, 4); ctx.fillRect(wx + ww + 1, wy - 5, 4, wh + 10);
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';              // shadow thrown under the sill
+      ctx.fillRect(wx - 4, wy + wh + 5, ww + 10, 3);
       ctx.fillStyle = '#f2efe6';                      // frame
       ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
       const pane = ctx.createLinearGradient(0, wy, 0, wy + wh);
@@ -68,6 +90,10 @@ function facade(style, wallHex, glassCss) {
         ctx.fillStyle = ['rgba(240,235,220,0.75)', 'rgba(215,200,170,0.7)', 'rgba(190,205,215,0.7)'][(Math.random() * 3) | 0];
         ctx.fillRect(wx, wy, ww, wh * (0.25 + Math.random() * 0.55));
       }
+      const eave = ctx.createLinearGradient(0, wy, 0, wy + wh * 0.4);            // the shadow of the wall above falls across the top of the glass
+      eave.addColorStop(0, 'rgba(0,0,0,0.42)'); eave.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = eave; ctx.fillRect(wx, wy, ww, wh * 0.4);
+      ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(wx, wy, 3, wh);            // ...and of its side
       ctx.fillStyle = '#f2efe6';                      // glazing bars
       ctx.fillRect(wx + ww / 2 - 1, wy, 2, wh);
       if (!wide) ctx.fillRect(wx, wy + wh / 2 - 1, ww, 2);
@@ -85,7 +111,20 @@ function facade(style, wallHex, glassCss) {
     }
   }, 1, 1);
   map.anisotropy = 4;
+  const relief = canvasTexture(size, (ctx) => { // how far each part stands out: white is proud of the wall, black is set back
+    ctx.fillStyle = style === 'glass' ? '#777' : '#b4b4b4';
+    ctx.fillRect(0, 0, size, size);
+    if (style !== 'glass') for (let i = 0; i < 5000; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? 255 : 0},${Math.random() < 0.5 ? 255 : 0},${Math.random() < 0.5 ? 255 : 0},0.07)`; ctx.fillRect(Math.random() * size, Math.random() * size, 2, 2); } // the grain of the render
+    for (const [wx, wy, ww, wh] of windows) {
+      if (style === 'glass') { ctx.fillStyle = '#fff'; ctx.fillRect(wx - 2, wy, 3, cell); ctx.fillRect(wx - 2, wy + wh, cell, 14); ctx.fillStyle = '#555'; ctx.fillRect(wx + 1, wy, ww - 1, wh); continue; }
+      ctx.fillStyle = '#fff'; ctx.fillRect(wx - 5, wy + wh + 1, ww + 10, 5);  // the sill
+      ctx.fillStyle = '#3a3a3a'; ctx.fillRect(wx - 3, wy - 3, ww + 6, wh + 4); // the opening
+      ctx.fillStyle = '#6a6a6a'; ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4); // the frame, a little way in
+      ctx.fillStyle = '#1c1c1c'; ctx.fillRect(wx, wy, ww, wh);                 // the glass, furthest back
+    }
+  }, 1, 1);
   return new THREE.MeshStandardMaterial({
+    bumpMap: relief, bumpScale: style === 'glass' ? 1.2 : 2.6,
     map, emissiveMap: lit, emissive: 0xffffff, emissiveIntensity: 0.6,
     roughness: style === 'glass' ? 0.12 : 0.85, metalness: style === 'glass' ? 0.55 : 0,
   });
@@ -438,6 +477,18 @@ function sprayPaint(words) {
   picture.colorSpace = THREE.SRGBColorSpace;
   return new THREE.MeshStandardMaterial({ map: picture, transparent: true, roughness: 1, depthWrite: false });
 }
+const benchSpots = [];
+// Uneven paint for plain walls: nearly white, mottled and streaked, so that any colour laid over it looks hand-painted.
+let stuccoMap = null;
+function stucco() {
+  stuccoMap ??= canvasTexture(256, (ctx, size) => {
+    ctx.fillStyle = '#f4f2ee'; ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 30; i++) { const x = Math.random() * size, y = Math.random() * size, r = 25 + Math.random() * 70, blot = ctx.createRadialGradient(x, y, 0, x, y, r), tone = Math.random() < 0.5 ? '255,255,255' : '120,110,100'; blot.addColorStop(0, `rgba(${tone},0.16)`); blot.addColorStop(1, `rgba(${tone},0)`); ctx.fillStyle = blot; ctx.fillRect(0, 0, size, size); }
+    speckle(ctx, size, 3000, 0.05);
+    for (let i = 0; i < 10; i++) { ctx.fillStyle = `rgba(70,60,50,${0.04 + Math.random() * 0.06})`; ctx.fillRect(Math.random() * size, 0, 2 + Math.random() * 4, size); }
+  }, 1, 1);
+  return stuccoMap;
+}
 function build(scene, kit, spec, doors) {
   const far = spec.side === 'far', sign = far ? -1 : 1;
   const { x, w, d } = spec;
@@ -447,7 +498,9 @@ function build(scene, kit, spec, doors) {
   tower.rotation.y = far ? Math.PI : 0; // built facing +Z, then turned to face the street
 
   const plain = (color, roughness = 0.7, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, ...extra });
-  const wall = plain(spec.wall, 0.85), accent = plain(spec.accent, 0.7), grey = plain(0x8f9396, 0.6);
+  const wall = plain(spec.wall, 0.88, { map: stucco() }), accent = plain(spec.accent, 0.7), grey = plain(0x8f9396, 0.6);
+  const shadeTone = new THREE.Color(spec.wall).multiplyScalar(0.72), lightTone = new THREE.Color(spec.wall).lerp(new THREE.Color(0xffffff), 0.35);
+  const course = plain(lightTone, 0.85, { map: stucco() }), footing = plain(shadeTone, 0.9, { map: stucco() }), frameWhite = plain(0xf2efe6, 0.7);
   const neon = new THREE.MeshBasicMaterial({ color: spec.neon });
   const clear = new THREE.MeshStandardMaterial({ color: 0xbfe0e6, roughness: 0.05, metalness: 0.2, transparent: true, opacity: 0.2, depthWrite: false });
   const skin = facade(spec.style, spec.wall, spec.glass);
@@ -514,6 +567,34 @@ function build(scene, kit, spec, doors) {
     } else {                      // steel fins up the corners of glass towers
       for (const [cx, cz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) block(tower, grey, 0.3, h, 0.3, cx * tw / 2, y + h / 2, cz * td / 2);
     }
+    {
+      // Every window gets a sill that stands out from the wall and a hood over it (on the glass towers, a fin
+      // between each pair of panes instead): hundreds of small pieces, drawn in one go.
+      const glassy = spec.style === 'glass', wide = spec.style === 'condo', pieces = [];
+      const winW = (wide ? 50 : 30) / 64 * BAY, sillUp = (64 - (wide ? 52 : 50)) / 64 * FLOOR, headUp = (64 - 12) / 64 * FLOOR;
+      for (const [face, long, deep] of [[0, tw, td / 2], [1, tw, td / 2], [2, td, tw / 2], [3, td, tw / 2]]) {
+        const bays = Math.floor(long / BAY + 0.001);
+        for (let bay = 0; bay < (glassy ? bays + 1 : bays); bay++) {
+          const run = -long / 2 + (glassy ? bay : bay + 0.5) * BAY, flip = face === 1 || face === 2 ? -1 : 1;
+          const px = face < 2 ? run * flip : (face === 2 ? 1 : -1) * deep, pz = face < 2 ? (face === 0 ? 1 : -1) * deep : run * flip;
+          if (glassy) { pieces.push([px, y + h / 2, pz, face < 2 ? 0.07 : 0.22, h, face < 2 ? 0.22 : 0.07]); continue; }
+          for (let floor = 0; floor < tier.floors; floor++) {
+            const out = 0.09, sx = face < 2 ? 0 : (face === 2 ? out : -out), sz = face < 2 ? (face === 0 ? out : -out) : 0;
+            pieces.push([px + sx, y + floor * FLOOR + sillUp - 0.04, pz + sz, face < 2 ? winW + 0.3 : 0.2, 0.08, face < 2 ? 0.2 : winW + 0.3]);        // sill
+            pieces.push([px + sx * 0.7, y + floor * FLOOR + headUp + 0.05, pz + sz * 0.7, face < 2 ? winW + 0.2 : 0.14, 0.07, face < 2 ? 0.14 : winW + 0.2]); // hood
+          }
+        }
+      }
+      if (pieces.length) {
+        const trim = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), glassy ? grey : frameWhite, pieces.length), at = new THREE.Matrix4();
+        pieces.forEach(([px, py, pz, sx, sy, sz], n) => trim.setMatrixAt(n, at.makeScale(sx, sy, sz).setPosition(px, py, pz)));
+        trim.frustumCulled = false;
+        tower.add(trim);
+      }
+      if (!glassy && y === LOBBY) block(tower, footing, tw + 0.3, 0.7, td + 0.3, 0, y + 0.35, 0);                 // a darker footing course round the bottom
+      if (!glassy && !spec.ledges) for (let floor = 1; floor < tier.floors; floor++) block(tower, course, tw + 0.22, 0.12, td + 0.22, 0, y + floor * FLOOR - 0.02, 0); // a raised course at every floor
+      if (glassy) for (let floor = 4; floor < tier.floors; floor += 4) block(tower, grey, tw + 0.16, 0.2, td + 0.16, 0, y + floor * FLOOR, 0); // a steel band every fourth floor
+    }
     for (let floor = 1; floor <= tier.floors; floor++) {
       const fy = y + floor * FLOOR;
       if (spec.ledges) block(tower, accent, tw + 0.9, 0.16, td + 0.9, 0, fy - 0.08, 0);        // art-deco "eyebrows"
@@ -525,7 +606,9 @@ function build(scene, kit, spec, doors) {
       }
     }
     y += h;
-    block(tower, accent, tw + 0.5, 0.5, td + 0.5, 0, y + 0.25, 0); // parapet round the top of the tier
+    block(tower, accent, tw + 1.0, 0.16, td + 1.0, 0, y - 0.08, 0);  // a cornice, stepping out under...
+    block(tower, accent, tw + 0.7, 0.14, td + 0.7, 0, y - 0.23, 0);
+    block(tower, accent, tw + 0.5, 0.5, td + 0.5, 0, y + 0.25, 0); // ...the parapet round the top of the tier
   }
   const top = y + 0.5;
 
@@ -618,6 +701,7 @@ function build(scene, kit, spec, doors) {
   street(new THREE.MeshBasicMaterial({ color: 0xfff3cf }), 0.34, 0.12, 0.6, -w / 4, 5.36, -1.9);
   addObstacle(x - w / 4 - 0.15, x - w / 4 + 0.15, kerbZ - sign * 0.6 - 0.15, kerbZ - sign * 0.6 + 0.15, 5.6);
   street(plain(0x6b4a30, 0.7), 1.9, 0.08, 0.5, w / 5, 0.5, 0.4);                                // bench
+  benchSpots.push({ x: x + w / 5, z: kerbZ + sign * 0.36, facing: far ? 0 : Math.PI });        // (somebody may be sitting on it)
   street(plain(0x6b4a30, 0.7), 1.9, 0.5, 0.06, w / 5, 0.8, 0.66);
   for (const side of [-0.8, 0.8]) street(grey, 0.08, 0.5, 0.45, w / 5 + side, 0.25, 0.4);
   addObstacle(x + w / 5 - 1, x + w / 5 + 1, kerbZ + sign * 0.4 - 0.35, kerbZ + sign * 0.4 + 0.35, 0.9);
@@ -1000,7 +1084,7 @@ export function createCity(scene, startX) {
   };
   // Cash machines: outside Aqua Tower, at the corner of Brew St, and outside the casino.
   const atms = [addAtm(scene, startX + 46.5, NEAR_EDGE - 3.4, 0), addAtm(scene, startX - 8.5, NEAR_EDGE - 3.4, 0), addAtm(scene, startX - 76.5, FAR_EDGE + 3.4, Math.PI)];
-  return { doors, glows, home, casino, atms };
+  return { doors, glows, home, casino, atms, benches: benchSpots };
 }
 
 // Each frame: a building's glass doors slide apart when the player walks up.

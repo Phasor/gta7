@@ -471,6 +471,32 @@ export function createAirport(scene) {
     lagoon.onBeforeRender = () => lagoon.material.color.setScalar(0.2 + 0.8 * daylight.value); // (darker at night, like everything else)
     scene.add(lagoon);
   }
+
+  // Wet sand all round the shore: dark and shining where the sea has just been, fading to dry sand further up,
+  // with a broken line of weed left along the top of the tide.
+  {
+    const spots = [], tones = [], faces = [];
+    SHORE.forEach(([x, z], i) => {
+      spots.push(kx + x * 0.925, KEY + 0.03, kz + z * 0.925, kx + x * 0.972, KEY + 0.03, kz + z * 0.972, kx + x * 1.004, KEY + 0.03, kz + z * 1.004);
+      tones.push(0.5, 0.4, 0.26, 0, 0.44, 0.35, 0.22, 0.62, 0.36, 0.3, 0.2, 0.85);
+      if (i) { const p = (i - 1) * 3; faces.push(p, p + 1, p + 3, p + 3, p + 1, p + 4, p + 1, p + 2, p + 4, p + 4, p + 2, p + 5); }
+    });
+    const band = new THREE.BufferGeometry();
+    band.setAttribute('position', new THREE.Float32BufferAttribute(spots, 3));
+    band.setAttribute('color', new THREE.Float32BufferAttribute(tones, 4));
+    band.setIndex(faces);
+    band.computeVertexNormals();
+    const wetSand = new THREE.Mesh(band, new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, roughness: 0.08, metalness: 0.15, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+    wetSand.renderOrder = 1;
+    scene.add(wetSand);
+    const tide = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.03, 0.35), new THREE.MeshStandardMaterial({ color: 0x3a4a22, roughness: 1 }), SHORE.length * 2);
+    const put = new THREE.Matrix4(), spin = new THREE.Quaternion(), at = new THREE.Vector3(), size = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    let n = 0;
+    SHORE.forEach(([x, z], i) => { const [nx, nz] = SHORE[(i + 1) % SHORE.length]; for (const t of [0.2, 0.7]) { if ((i * 7 + t * 10) % 5 < 1.5) continue; const px = (x + (nx - x) * t) * 0.948, pz = (z + (nz - z) * t) * 0.948; tide.setMatrixAt(n++, put.compose(at.set(kx + px, KEY + 0.04, kz + pz), spin.setFromAxisAngle(up, -Math.atan2(nz - z, nx - x)), size.set(1.5 + (i % 3), 1, 1 + (i % 2) * 0.6))); } });
+    tide.count = n;
+    tide.frustumCulled = false;
+    scene.add(tide);
+  }
   // --- The land itself: the Blue Mountains, the hills, and the rolling ground under the jungle ---
   // One sheet of ground that follows hillHeight() (below, at the top of this file). You walk on it.
   {
