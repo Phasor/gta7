@@ -193,34 +193,109 @@ export function updateTruck(truck, input, dt, halfMap) {
   for (const pivot of truck.steerers) pivot.rotation.y = truck.steer;
   for (const wheel of truck.spinners) wheel.rotation.x += truck.speed * dt / WHEEL_RADIUS;
 
-  if (truck.engine) { // the engine note rises with speed
-    const now = truck.engine.context.currentTime;
+  // Bumps: going up or down a kerb (or over rough ground) gives a thump, and rocks the car on its springs.
+  const ground = floorAt(position), step = ground - (truck.lastGround ?? ground);
+  truck.lastGround = ground;
+  const rough = position.x > 2300 && Math.abs(truck.speed) > 6 && Math.random() < dt * 1.6;      // (the islands' dirt roads are never smooth)
+  if ((Math.abs(step) > 0.03 && Math.abs(truck.speed) > 1.5) || rough) {
+    thump(truck, rough ? 0.35 : Math.min(1, 0.4 + Math.abs(truck.speed) / 14));
+    truck.pitchV = (truck.pitchV || 0) + (step > 0 ? -0.5 : 0.4) * (rough ? 0.4 : 1);
+  }
+  if (truck.engine) { // each engine has its own voice; all of them rise with speed, and work harder under power
+    const { context, voice, tone, tone2, muffle, volume, wind, windTone } = truck.engine, now = context.currentTime, pace = Math.abs(truck.speed);
     if (truck.scooter) { // an electric motor: silent standing still, a rising whirr as it goes
-      truck.engine.tone.frequency.setTargetAtTime(240 + Math.abs(truck.speed) * 70, now, 0.08);
-      truck.engine.volume.gain.setTargetAtTime(Math.min(0.05, Math.abs(truck.speed) * 0.007) * (input.throttle ? 1 : 0.6), now, 0.1);
+      tone.frequency.setTargetAtTime(240 + pace * 70, now, 0.08);
+      volume.gain.setTargetAtTime(Math.min(0.05, pace * 0.007) * (input.throttle ? 1 : 0.6), now, 0.1);
     } else {
-      truck.engine.tone.frequency.setTargetAtTime(48 + Math.abs(truck.speed) * 5 + (input.throttle ? 14 : 0), now, 0.1);
-      truck.engine.volume.gain.setTargetAtTime(input.throttle ? 0.09 : 0.055, now, 0.15);
+      const note = voice.base + pace * voice.rise + (input.throttle ? voice.kick : 0);
+      tone.frequency.setTargetAtTime(note, now, 0.1);
+      tone2?.frequency.setTargetAtTime(note * voice.ratio, now, 0.1);
+      muffle?.frequency.setTargetAtTime(voice.cut * (input.throttle ? 1.6 : 1) * (1 + pace / 40), now, 0.12);
+      volume.gain.setTargetAtTime(voice.loud * (input.throttle ? 1.6 : 1), now, 0.15);
+    }
+    if (wind) { // the wind: nothing in town, a rush on the open road, a roar flat out (and more of it with the roof off)
+      const rush = Math.min(1, Math.max(0, (pace - 13) / 24));
+      wind.gain.setTargetAtTime(rush * rush * (truck.shape?.open || truck.bike ? 0.2 : 0.11), now, 0.25);
+      windTone.frequency.setTargetAtTime(450 + pace * 34, now, 0.25);
     }
   }
 }
 
-// Start or stop the engine sound: a low rumbling tone.
+// What each kind of engine sounds like. type: the buzz of the main note; ratio and mix: a second note laid over it;
+// base, rise and kick: its pitch standing still, how fast that climbs with speed, and the jump under power;
+// cut: how muffled it is; throb: an uneven beat (a big V8, a diesel); loud: how loud.
+const VOICES = {
+  truck: { type: 'sawtooth', type2: 'square', ratio: 0.5, mix: 0.5, base: 46, rise: 4.6, kick: 12, cut: 300, throb: 21, depth: 0.25, loud: 0.06 },      // a pickup: low and lumpy
+  saloon: { type: 'sawtooth', type2: 'sine', ratio: 2, mix: 0.25, base: 60, rise: 5.2, kick: 12, cut: 430, throb: 0, depth: 0, loud: 0.045 },           // quiet and smooth
+  taxi: { type: 'sawtooth', type2: 'square', ratio: 1.5, mix: 0.3, base: 56, rise: 4.8, kick: 10, cut: 520, throb: 33, depth: 0.18, loud: 0.05 },      // tired, with a rattle in it
+  sports: { type: 'sawtooth', type2: 'sawtooth', ratio: 2.01, mix: 0.6, base: 98, rise: 10.5, kick: 34, cut: 1500, throb: 0, depth: 0, loud: 0.05 },   // high and hard: it screams
+  muscle: { type: 'sawtooth', type2: 'square', ratio: 0.5, mix: 0.9, base: 39, rise: 3.6, kick: 16, cut: 340, throb: 13, depth: 0.5, loud: 0.085 },    // a big V8: a deep, uneven burble
+  jeep: { type: 'square', type2: 'sawtooth', ratio: 0.5, mix: 0.6, base: 42, rise: 3.4, kick: 9, cut: 250, throb: 27, depth: 0.42, loud: 0.07 },       // a diesel: it clatters
+  convertible: { type: 'sawtooth', type2: 'triangle', ratio: 1.5, mix: 0.5, base: 72, rise: 7, kick: 22, cut: 850, throb: 9, depth: 0.2, loud: 0.055 }, // a cruiser with a bark
+  bike: { type: 'sawtooth', type2: 'square', ratio: 2, mix: 0.4, base: 84, rise: 9, kick: 28, cut: 1100, throb: 40, depth: 0.3, loud: 0.05 },           // a motorbike: buzzy
+};
+// A thump from underneath: a wheel dropping off a kerb or finding a pothole.
+function thump(truck, hard) {
+  const engine = truck.engine;
+  if (!engine) return;
+  try {
+    const { context } = engine, now = context.currentTime, knock = context.createOscillator(), gain = context.createGain();
+    knock.frequency.setValueAtTime(110, now);
+    knock.frequency.exponentialRampToValueAtTime(42, now + 0.12);
+    gain.gain.setValueAtTime(0.32 * hard, now);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.2);
+    knock.connect(gain).connect(context.destination);
+    knock.start(now); knock.stop(now + 0.22);
+    if (engine.hiss) { // ...and the rattle of everything in the car
+      const rattle = context.createBufferSource(), band = context.createBiquadFilter(), level = context.createGain();
+      rattle.buffer = engine.hiss; band.type = 'bandpass'; band.frequency.value = 900; band.Q.value = 0.8;
+      level.gain.setValueAtTime(0.1 * hard, now); level.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+      rattle.connect(band).connect(level).connect(context.destination);
+      rattle.start(now); rattle.stop(now + 0.16);
+    }
+  } catch { /* no sound: it still drives */ }
+}
+// Start or stop the engine sound.
 export function setEngine(truck, running) {
   try {
     if (running && !truck.engine) {
-      const context = new AudioContext();
-      const tone = context.createOscillator();
-      tone.type = truck.scooter ? 'triangle' : 'sawtooth';
-      tone.frequency.value = truck.scooter ? 240 : 48;
-      const muffle = context.createBiquadFilter();
+      const context = new AudioContext(), voice = truck.scooter ? { type: 'triangle', base: 240, cut: 2600, loud: 0 } : VOICES[truck.voice] || VOICES[truck.bike ? 'bike' : 'truck'];
+      const tone = context.createOscillator(), muffle = context.createBiquadFilter(), volume = context.createGain();
+      tone.type = voice.type;
+      tone.frequency.value = voice.base;
       muffle.type = 'lowpass';
-      muffle.frequency.value = truck.scooter ? 2600 : 320;
-      const volume = context.createGain();
-      volume.gain.value = truck.scooter ? 0 : 0.055;
+      muffle.frequency.value = voice.cut;
+      volume.gain.value = voice.loud;
       tone.connect(muffle).connect(volume).connect(context.destination);
       tone.start();
-      truck.engine = { context, tone, volume };
+      let tone2 = null;
+      if (voice.type2) { // the second note
+        tone2 = context.createOscillator();
+        const share = context.createGain();
+        tone2.type = voice.type2;
+        tone2.frequency.value = voice.base * voice.ratio;
+        share.gain.value = voice.mix;
+        tone2.connect(share).connect(muffle);
+        tone2.start();
+      }
+      if (voice.throb) { // the uneven beat of the engine, as a flutter in its loudness
+        const beat = context.createOscillator(), depth = context.createGain();
+        beat.type = 'square';
+        beat.frequency.value = voice.throb;
+        depth.gain.value = voice.loud * voice.depth;
+        beat.connect(depth).connect(volume.gain);
+        beat.start();
+      }
+      // The wind: a hiss that is silent until the car is really moving.
+      const hiss = context.createBuffer(1, context.sampleRate, context.sampleRate), data = hiss.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      const air = context.createBufferSource(), windTone = context.createBiquadFilter(), wind = context.createGain();
+      air.buffer = hiss; air.loop = true;
+      windTone.type = 'bandpass'; windTone.frequency.value = 500; windTone.Q.value = 0.5;
+      wind.gain.value = 0;
+      air.connect(windTone).connect(wind).connect(context.destination);
+      air.start();
+      truck.engine = { context, tone, tone2, muffle, volume, voice, wind, windTone, hiss };
     } else if (!running && truck.engine) {
       truck.engine.tone.stop();
       truck.engine.context.close();
