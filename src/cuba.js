@@ -10,6 +10,7 @@ import { block, canvasTexture, speckle, makeMaterials, addPalm } from './house.j
 import { label } from './store.js';
 import { buildCar } from './cars.js';
 import { otherIslands } from './airport.js';
+import { buildShelf } from './goods.js';
 
 const CX = 2950, CZ = -820, SX = 420, SZ = 714, KEY = 0.68; // its middle, how far it runs east-west and north-south, and the height of its flat ground
 // The shoreline, going round: the north coast from the western tip to the eastern, then back along the south.
@@ -231,21 +232,13 @@ export function createCuba(scene, renderer) {
     }
     flat(plain(0xd8cdb4, 0.7), w - 0.4, d - 0.4, x, z, 0.03);                                    // a tiled floor
     addInterior(CX + x - w / 2 + 0.2, CX + x + w / 2 - 0.2, CZ + z - d / 2 + 0.2, CZ + z + d / 2 - 0.2, KEY + H, KEY);
-    // Shelves down both side walls, stacked with goods (all drawn at once).
-    const goods = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ roughness: 0.6 }), 112);
-    const spot = new THREE.Matrix4(), tint = new THREE.Color(), run = d - 3.0;
-    let n = 0;
+    // Shelving down both side walls, properly stocked.
+    const run = d - 3.0;
     for (const end of [-1, 1]) {
-      const shelfX = x + end * (w / 2 - 0.55);
-      put(wood, 0.5, 2.1, run, shelfX, 1.05, z + face * 0.3);
-      solid(shelfX, z + face * 0.3, 0.6, run, 2.2);
-      for (let level = 0; level < 4; level++) for (let item = 0; item < 14; item++) {
-        const tall = 0.2 + ((item * 7 + level * 3) % 4) * 0.05;
-        goods.setMatrixAt(n, spot.makeScale(0.22, tall, 0.26).setPosition(CX + shelfX - end * 0.3, KEY + 0.32 + level * 0.5 + tall / 2, CZ + z + face * 0.3 - run / 2 + 0.3 + item * (run - 0.6) / 13));
-        goods.setColorAt(n++, tint.set(goodsColours[(item + level * 2) % goodsColours.length]));
-      }
+      const shelfX = x + end * (w / 2 - 0.45);
+      buildShelf(scene, CX + shelfX, KEY + 0.03, CZ + z + face * 0.3, run, -end, goodsColours, wood);
+      solid(shelfX, z + face * 0.3, 0.5, run, 2.2);
     }
-    scene.add(goods);
     // The counter at the back, with a till on it, and a table of crates in the middle of the room.
     const counterZ = z - face * (d / 2 - 1.7);
     put(wood, 5, 1.0, 0.8, x, 0.5, counterZ);

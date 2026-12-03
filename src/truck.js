@@ -133,13 +133,26 @@ export function updateTruck(truck, input, dt, halfMap) {
   // Steering: the faster it goes, the less the wheels can turn.
   const fullLock = 0.6 / (1 + Math.abs(truck.speed) * 0.09);
   truck.steer += (input.steer * fullLock - truck.steer) * Math.min(1, 6 * dt);
-  truck.heading += (truck.speed / WHEELBASE) * Math.tan(truck.steer) * dt;
+  // Tyres only grip so hard. The car can turn its nose faster than it can change the way it is actually going,
+  // so cornered too fast (or with the handbrake on) the tail steps out and it slides, scrubbing off speed.
+  const grip = input.handbrake ? 4.5 : truck.bike ? 9 : 11.5, pace = Math.abs(truck.speed);
+  const wantTurn = (truck.speed / WHEELBASE) * Math.tan(truck.steer), mostTurn = pace > 3 ? grip / pace : 1e6;
+  truck.heading += THREE.MathUtils.clamp(wantTurn, -mostTurn * (input.handbrake ? 3 : 1.7), mostTurn * (input.handbrake ? 3 : 1.7)) * dt;
+  if (truck.going === undefined || pace < 3 || truck.speed < 0) truck.going = truck.heading;
+  let off = truck.heading - truck.going;
+  off = Math.atan2(Math.sin(off), Math.cos(off));
+  truck.going += THREE.MathUtils.clamp(off, -mostTurn * dt, mostTurn * dt);
+  off = truck.heading - truck.going;
+  off = Math.atan2(Math.sin(off), Math.cos(off));
+  if (Math.abs(off) > 0.9) truck.going = truck.heading - Math.sign(off) * 0.9;           // (it never ends up going completely sideways)
+  truck.skid = pace > 6 ? Math.abs(off) : 0;                                            // how hard it is sliding (for the squeal of the tyres)
+  truck.speed -= Math.sign(truck.speed) * Math.min(pace, truck.skid * pace * 1.4 * dt);
 
   const position = truck.group.position;
   const forwardX = Math.sin(truck.heading), forwardZ = Math.cos(truck.heading);
   const wasX = position.x, wasZ = position.z;
-  position.x += forwardX * truck.speed * dt;
-  position.z += forwardZ * truck.speed * dt;
+  position.x += Math.sin(truck.going) * truck.speed * dt;
+  position.z += Math.cos(truck.going) * truck.speed * dt;
   // Out on an island there is no kerb to stop it: it will not drive into the sea.
   if (position.x > sea.x + 300 && waterDepthAt(position) > 0.3) { position.x = wasX; position.z = wasZ; truck.speed = 0; }
 
@@ -164,8 +177,19 @@ export function updateTruck(truck, input, dt, halfMap) {
   position.z = THREE.MathUtils.clamp(position.z, -limit, limit);
   position.y += (floorAt(position) - position.y) * Math.min(1, 12 * dt); // up and down kerbs
 
+  // The body has weight: it rolls outward in a corner, the nose dips under braking and lifts under power, and
+  // it rocks back after a bump. (Each settles on its springs rather than snapping into place.)
+  const sideways = truck.speed * truck.speed * Math.tan(truck.steer) / WHEELBASE, gained = (truck.speed - speed) / Math.max(dt, 1e-3);
+  const wantRoll = THREE.MathUtils.clamp(-sideways * (truck.bike ? -0.03 : 0.0075), -0.11, 0.11) * (truck.bike ? 2.2 : 1);
+  const wantPitch = THREE.MathUtils.clamp(-gained * 0.0042, -0.05, 0.065) + (hit ? 0.05 : 0);
+  truck.rollV = ((truck.rollV || 0) + (wantRoll - (truck.roll || 0)) * 70 * dt) * Math.max(0, 1 - 9 * dt);
+  truck.roll = (truck.roll || 0) + truck.rollV * dt;
+  truck.pitchV = ((truck.pitchV || 0) + (wantPitch - (truck.pitch || 0)) * 60 * dt) * Math.max(0, 1 - 8 * dt);
+  truck.pitch = (truck.pitch || 0) + truck.pitchV * dt;
+  if (!Number.isFinite(truck.roll) || !Number.isFinite(truck.pitch) || !Number.isFinite(truck.going)) { truck.roll = truck.pitch = truck.rollV = truck.pitchV = 0; truck.going = truck.heading; } // (never let a bad number through)
   truck.group.rotation.y = truck.heading;
-  truck.group.rotation.z = -truck.steer * truck.speed * 0.006;          // leans in corners
+  truck.group.rotation.z = truck.roll;
+  if (!truck.plane) truck.group.rotation.x = truck.pitch;
   for (const pivot of truck.steerers) pivot.rotation.y = truck.steer;
   for (const wheel of truck.spinners) wheel.rotation.x += truck.speed * dt / WHEEL_RADIUS;
 

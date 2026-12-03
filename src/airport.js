@@ -10,6 +10,7 @@ import { clearings, daylight } from './grass.js';
 import { block, canvasTexture, speckle, makeMaterials, addPalm } from './house.js';
 import { label } from './store.js';
 import { addAtm } from './city.js';
+import { buildShelf } from './goods.js';
 import { makePatrolCar } from './policestation.js';
 
 const RUNWAY_Z = 175, RUNWAY_FROM = 200, RUNWAY_TO = 800, GROUND = 0.07;
@@ -888,21 +889,12 @@ export function createAirport(scene) {
     const awning = block(scene, plain(0x009b3a, 0.9), w, 0.07, 1.8, x, KEY + 2.75, front + 0.95);
     awning.rotation.x = 0.2;
     for (const end of [-1, 1]) { block(scene, trim, 0.1, 2.6, 0.1, x + end * (w / 2 - 0.2), KEY + 1.3, front + 1.75); windowAt(x + end * 2.7, KEY + 1.55, front + 0.1, false, 0xfed100); }
-    // Shelves down both side walls, stacked with goods (all drawn at once).
-    const goods = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ roughness: 0.6 }), 96);
-    const at = new THREE.Matrix4(), tint = new THREE.Color();
-    let n = 0;
+    // Shelving down both side walls, properly stocked.
     for (const end of [-1, 1]) {
-      const shelfX = x + end * (w / 2 - 0.55);
-      block(scene, wood, 0.5, 2.0, d - 2.6, shelfX, KEY + 1.0, z - 0.2);
-      addObstacle(shelfX - 0.3, shelfX + 0.3, z - 0.2 - (d - 2.6) / 2, z - 0.2 + (d - 2.6) / 2, KEY + 2.1);
-      for (let level = 0; level < 4; level++) for (let item = 0; item < 12; item++) {
-        const tall = 0.2 + ((item * 7 + level * 3) % 4) * 0.05;
-        goods.setMatrixAt(n, at.makeScale(0.22, tall, 0.26).setPosition(shelfX - end * 0.3, KEY + 0.3 + level * 0.5 + tall / 2, z - 0.2 - (d - 2.6) / 2 + 0.25 + item * 0.38));
-        goods.setColorAt(n++, tint.set(goodsColours[(item + level * 2) % goodsColours.length]));
-      }
+      const shelfX = x + end * (w / 2 - 0.45);
+      buildShelf(scene, shelfX, KEY + 0.02, z - 0.2, d - 2.6, -end, goodsColours, wood);
+      addObstacle(shelfX - 0.25, shelfX + 0.25, z - 0.2 - (d - 2.6) / 2, z - 0.2 + (d - 2.6) / 2, KEY + 2.1);
     }
-    scene.add(goods);
     // The counter at the back, with a till.
     const counterZ = z - d / 2 + 1.6;
     block(scene, wood, 4.4, 1.0, 0.8, x, KEY + 0.5, counterZ);

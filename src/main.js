@@ -223,6 +223,7 @@ function buyKnife() {
   const free = gun.equipped;
   if (!free && money < KNIFE_PRICE) return sfx('error'), toast(`Not enough Gator Bucks: the knife costs G$ ${KNIFE_PRICE}.`);
   if (!free) money -= KNIFE_PRICE;
+  else { sfx('megaphone'); commitCrime(2); setTimeout(() => toast('Big Al hits the alarm. The police are on their way!'), 1200); }
   bag.knife = 1;
   sfx('buy');
   toast(free ? 'Big Al slides the knife across the counter for nothing. Press K to draw it.' : `You pay Big Al G$ ${KNIFE_PRICE} for the knife. Press K to draw it.`);
@@ -340,7 +341,12 @@ function buyMart(index) {
   sfx('buy');
   if (!free) { if (till.jm) jmoney -= item.price; else money -= item.price; }
   if (item.use) item.use(); else bag[item.key] += item.amount;
-  if (!item.use) toast(free ? `"Take it! It's free, just don't shoot!" The cashier hands you the ${item.name.toLowerCase()}.` : `You pay ${cost} and the cashier hands you the ${item.name.toLowerCase()}.`);
+  if (!item.use) toast(free ? `"Take it! It's free, just don't shoot!" The cashier hands you the ${item.name.toLowerCase()}, and presses the alarm under the counter.` : `You pay ${cost} and the cashier hands you the ${item.name.toLowerCase()}.`);
+  if (free) { // robbing a shop at gunpoint: the alarm goes, and the police are called
+    sfx('megaphone');
+    if (item.use) setTimeout(() => toast('The cashier has pressed the alarm. The police are on their way!'), 1200);
+    commitCrime(2);
+  }
   showMoney(); showBag(); persist(); drawMart();
 }
 
@@ -2068,26 +2074,42 @@ const garage = createMechanic(scene, 606, -44, Math.PI / 2);
 const barberShop = createBarber(scene, 643, -44, -Math.PI / 2);
 const DENT_PRICE = 10, MOST_DENTS = 12;
 const crumple = new THREE.MeshStandardMaterial({ color: 0x151617, roughness: 1 }), scuff = new THREE.MeshStandardMaterial({ color: 0x5a5d60, roughness: 0.9, metalness: 0.4 });
+const dentRay = new THREE.Raycaster(), dentFrom = new THREE.Vector3(), dentWay = new THREE.Vector3(), dentFace = new THREE.Vector3(0, 0, 1);
 function addDent(vehicle) {
   if (Math.hypot(vehicle.group.position.x - player.group.position.x, vehicle.group.position.z - player.group.position.z) < 30) headsTurn();
   vehicle.dentAt = gameTime;
-  sfx('crash');
+  sfx('boom'); sfx('crash');
+  if (vehicle === truck && driving) hurt = Math.max(hurt, 0.35); // (the jolt of it)
   if ((vehicle.dents || 0) >= MOST_DENTS) return;
   vehicle.dents = (vehicle.dents || 0) + 1;
   vehicle.dentMeshes ??= [];
   const size = vehicle.size || (vehicle.own ? { hw: 1.0, hl: 2.75, deck: 1.25 } : { hw: 0.93, hl: 2.4, deck: 0.92 });
-  // Most dents are on the end that hit; some are down the sides.
+  // Most dents are on the end that hit; some are down the sides. Each is put exactly on the car's own bodywork:
+  // a line is drawn in from outside the car until it meets the metal, and the dent is pressed in there, lying flat
+  // on that panel whichever way it slopes.
   const end = vehicle.speed >= 0 ? 1 : -1, onSide = vehicle.dents % 3 === 0, flank = Math.random() < 0.5 ? -1 : 1;
   const dent = new THREE.Group();
-  const scrape = new THREE.Mesh(new THREE.CircleGeometry(0.3, 9), scuff), hollow = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), crumple);
-  scrape.scale.set(1.2 + Math.random() * 0.6, 0.7 + Math.random() * 0.4, 1);
-  hollow.scale.set(0.2 + Math.random() * 0.1, 0.13 + Math.random() * 0.08, 0.035);
-  hollow.position.z = 0.004;
+  const scrape = new THREE.Mesh(new THREE.CircleGeometry(0.3, 12), scuff), hollow = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), crumple);
+  scrape.scale.set(1.2 + Math.random() * 0.7, 0.7 + Math.random() * 0.5, 1);
+  hollow.scale.set(0.22 + Math.random() * 0.12, 0.14 + Math.random() * 0.1, 0.02);
+  hollow.position.z = 0.003;
   dent.add(scrape, hollow);
-  const height = 0.55 + Math.random() * Math.max(0.1, size.deck - 0.7);
-  if (onSide) { dent.position.set(flank * (size.hw + 0.02), height, (Math.random() - 0.5) * size.hl * 1.4); dent.rotation.y = flank * Math.PI / 2; }
+  for (let n = 0; n < 3; n++) { const scratch = new THREE.Mesh(new THREE.PlaneGeometry(0.5 + Math.random() * 0.5, 0.018), scuff); scratch.position.set((Math.random() - 0.5) * 0.3, (Math.random() - 0.5) * 0.4, 0.002); scratch.rotation.z = (Math.random() - 0.5) * 0.5; dent.add(scratch); } // scratches trailing off it
+  dent.traverse((part) => { part.userData.dent = true; });
+  const low = vehicle.shape ? vehicle.shape.ride + vehicle.shape.body * 0.3 : 0.55, high = vehicle.shape ? vehicle.shape.ride + vehicle.shape.body * 0.82 : Math.max(0.65, size.deck - 0.15), height = low + Math.random() * (high - low);
+  vehicle.group.updateMatrixWorld(true);
+  const start = onSide ? dentFrom.set(flank * 4, height, (Math.random() - 0.5) * size.hl * 1.4) : dentFrom.set((Math.random() - 0.5) * size.hw * 1.4, height, end * 6);
+  const way = onSide ? dentWay.set(-flank, 0, 0) : dentWay.set(0, 0, -end);
+  dentRay.set(vehicle.group.localToWorld(start.clone()), way.clone().transformDirection(vehicle.group.matrixWorld));
+  dentRay.far = 8;
+  const found = dentRay.intersectObject(vehicle.group, true).find((one) => one.face && !one.object.userData.dent && !one.object.isSkinnedMesh && !one.object.material.transparent && one.object.visible);
+  if (found) {
+    const out = found.face.normal.clone().transformDirection(found.object.matrixWorld).applyQuaternion(vehicle.group.getWorldQuaternion(new THREE.Quaternion()).invert()).normalize();
+    dent.position.copy(vehicle.group.worldToLocal(found.point.clone())).addScaledVector(out, 0.012);
+    dent.quaternion.setFromUnitVectors(dentFace, out);
+    dent.rotateZ(Math.random() * 3);
+  } else if (onSide) { dent.position.set(flank * (size.hw + 0.02), height, (Math.random() - 0.5) * size.hl * 1.4); dent.rotation.y = flank * Math.PI / 2; }
   else { dent.position.set((Math.random() - 0.5) * size.hw * 1.5, height, end * (size.hl + 0.03)); dent.rotation.y = end > 0 ? 0 : Math.PI; }
-  dent.rotation.z = Math.random() * 3;
   vehicle.group.add(dent);
   vehicle.dentMeshes.push(dent);
   vehicle.baseTop ??= vehicle.topSpeed || 27;
@@ -2229,6 +2251,8 @@ function updateRoads(dt) {
   }
   if (driving) {
     if (truck.bump > 7 && gameTime - (truck.dentAt ?? -9) > 0.9) addDent(truck); // hit a wall, a lamp post, a parked car...
+    else if (truck.bump > 2.5 && gameTime - (truck.thudAt ?? -9) > 0.6) { truck.thudAt = gameTime; sfx('thud'); } // a gentler knock: no damage, but you hear it
+    if (truck.skid > 0.16 && gameTime - (truck.skidAt ?? -9) > 0.28) { truck.skidAt = gameTime; sfx('skid'); } // tyres squealing in a slide
     if (testView.has('dents') && !updateRoads.dented) { updateRoads.dented = true; for (let i = 0; i < Number(testView.get('dents')); i++) addDent(truck); }
     smokeTick -= dt;
     if ((truck.dents || 0) >= 4 && smokeTick <= 0) { // badly knocked about: smoke from under the bonnet
