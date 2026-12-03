@@ -457,14 +457,14 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       scene.add(group);
       const mixer = new THREE.AnimationMixer(model);
       mixer.clipAction(base.clips[0]).play(); // standing idle
-      const runAction = cashierSpot.lifeguard || cashierSpot.runner ? mixer.clipAction(base.clips[2]) : null; // the lifeguard is the one who has to run
+      const runAction = cashierSpot.inmate ? mixer.clipAction(base.clips[1]) : cashierSpot.lifeguard || cashierSpot.runner ? mixer.clipAction(base.clips[2]) : null; // the lifeguard is the one who has to run (inmates walk)
       if (runAction) { runAction.play(); runAction.setEffectiveWeight(0); }
       const bones = ['Neck', 'Head', 'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm', 'Spine'].map((name) => model.getObjectByName(name));
       npcs.cashiers.push({ runAction, idleAction: mixer.clipAction(base.clips[0]), name: cashierSpot.name, group, model, mixer, bones, clean: bones.map((bone) => bone.quaternion.clone()), look: 0,
         cashier: true, spot: cashierSpot, home: group.position.clone(), facing: cashierSpot.facing, handsUp: 0, choke: 0, chokeTime: 0, dead: 0, fall: 0,
         meek: !cashierSpot.uniform && !cashierSpot.prisoner && !cashierSpot.special, // shop staff put their hands up at the sight of a gun
         cb: { neck: bones[0], head: bones[1], armL: bones[2], armR: bones[3], foreL: bones[4], foreR: bones[5], spine: bones[6] } });
-      if (!cashierSpot.swimmer && !cashierSpot.runner) addObstacle(cashierSpot.x - 0.3, cashierSpot.x + 0.3, cashierSpot.z - 0.3, cashierSpot.z + 0.3, group.position.y + 2.1, cashierSpot.y ? group.position.y - 0.3 : undefined);
+      if (!cashierSpot.swimmer && !cashierSpot.runner && !cashierSpot.inmate) addObstacle(cashierSpot.x - 0.3, cashierSpot.x + 0.3, cashierSpot.z - 0.3, cashierSpot.z + 0.3, group.position.y + 2.1, cashierSpot.y ? group.position.y - 0.3 : undefined);
     }
 
     npcs.officers = [];
@@ -856,9 +856,9 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       // The lifeguard on a rescue: he sprints down the sand and ploughs out through the water.
       const place = cashier.group.position, rx = cashier.runTo.x - place.x, rz = cashier.runTo.z - place.z, left = Math.hypot(rx, rz);
       const depth = waterDepthAt(place);
-      cashier.running = left > 0.7;
+      cashier.running = left > (cashier.spot?.inmate ? 0.25 : 0.7);
       if (cashier.running) {
-        const stride = Math.min(left, (depth > 0.5 ? 3.4 : 6.5) * dt);
+        const stride = Math.min(left, (cashier.spot?.inmate ? cashier.spot.pace || 1.3 : depth > 0.5 ? 3.4 : 6.5) * dt);
         place.x += rx / left * stride;
         place.z += rz / left * stride;
         cashier.group.rotation.y = Math.atan2(rx, rz);
@@ -894,9 +894,9 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       turnBoneBy(cashier.cb.foreR, swing.setFromAxisAngle(side, -1.75 * cashier.drink));
       turnBoneBy(cashier.cb.head, swing.setFromAxisAngle(side, -0.25 * cashier.drink));
     }
-    if (cashier.spot?.sits && !held && cashier.dead <= 0) { // sitting on a bench: thighs out in front, shins down, hands on the knees
+    if (cashier.spot?.sits && !held && cashier.dead <= 0 && !cashier.running) { // sitting on a bench: thighs out in front, shins down, hands on the knees
       cashier.legs ??= ['LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg'].map((name) => cashier.group.getObjectByName(name));
-      cashier.group.position.y = cashier.home.y - 0.44;
+      cashier.group.position.y = (cashier.spot.inmate ? cashier.group.position.y : cashier.home.y) - 0.44;
       const side = axis.set(1, 0, 0).applyQuaternion(cashier.group.quaternion);
       for (let k = 0; k < 4; k++) if (cashier.legs[k]) turnBoneBy(cashier.legs[k], swing.setFromAxisAngle(side, k < 2 ? -1.5 : 1.5));
       if (!cashier.spot.phone) for (const [upper, fore] of [[cashier.cb.armL, cashier.cb.foreL], [cashier.cb.armR, cashier.cb.foreR]]) { turnBoneBy(upper, swing.setFromAxisAngle(side, -0.45)); turnBoneBy(fore, swing.setFromAxisAngle(side, -0.5)); }

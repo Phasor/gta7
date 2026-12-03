@@ -33,6 +33,7 @@ import { createTraffic, updateTraffic, createIslandTraffic, updateIslandTraffic,
 import { createMap, updateMap, toggleMap } from './map.js';
 import { createAirport, updateAirport, updatePlane, resetPlane, onJamaica } from './airport.js';
 import { createCuba } from './cuba.js';
+import { createPrison, updatePrison, PRISON_PLAN } from './prison.js';
 import { createFootball, updateFootball } from './football.js';
 import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
@@ -269,6 +270,136 @@ const BEERS = [
   { key: 'beer', name: 'Six-pack', price: 15, amount: 6, blurb: 'Six bottles' },
   { key: 'beer', name: 'Crate of beer', price: 50, amount: 24, blurb: '24 bottles. Enough for a party' },
 ];
+// --- Miami State Prison ----------------------------------------------------------------------------------------
+// Anybody arrested on the mainland is brought here. The day runs to bells, round and round: out in the yard, then
+// the canteen bell and a meal, a spell in the day room, then lights out (everybody locked in their cells in the
+// dark), and the wake-up bell. The seven inmates go where the bells send them, talk to each other, and have
+// plenty to say to a new face without being asked. Each has his own temper.
+const prison = createPrison(scene);
+const INMATES = [
+  ['Razor', 'hothead', 'tan', 1.45], ['Big Moe', 'tough', 'dark', 1.1], ['Smiley', 'friendly', undefined, 1.35], ['Mouse', 'timid', undefined, 1.5],
+  ['Old Pete', 'grumpy', 'tan', 0.95], ['Preacher', 'calm', 'dark', 1.2], ['Knuckles', 'hothead', undefined, 1.3],
+].map(([name, temper, skin, pace], i) => ({ x: prison.cells[i % 5].x + (i > 4 ? 0.9 : -0.4), z: prison.cells[i % 5].z + (i > 4 ? 0.6 : 0), y: 0.15, facing: Math.PI, prisoner: true, inmate: true, name, temper, skin, pace, bed: i % 5 }));
+const PRISON_TALK = {
+  hothead: ['What are you looking at, fresh meat?', 'That is MY spot. Move.', 'You and me. Yard. Any time.', 'Keep staring. See what happens.', 'I run this block. Remember it.'],
+  tough: ['You lift? Did not think so.', 'First time inside? It shows.', 'Stay out of my way and we are fine.', 'The bar is over there, if you think you are strong.'],
+  friendly: ['Hey, new guy! Welcome to the hotel!', 'Eat the stew fast. It is worse cold.', 'Stay clear of Razor, he bites.', 'When the bell goes, move. Grady hates waiting.', 'What are you in for? No, let me guess!'],
+  timid: ['Please do not tell Razor I spoke to you.', 'Sorry. Sorry. Am I in your way?', 'I just keep my head down.', 'Is it true you fought the police?'],
+  grumpy: ['In my day the stew had meat in it.', 'Bells, bells, bells. Forty years of bells.', 'You young ones never last.', 'That is my bench. It has always been my bench.'],
+  calm: ['Peace, brother. The walls are only walls.', 'Breathe. The time passes either way.', 'Every man in here has a story. What is yours?', 'Lights out is the best part. Quiet.'],
+};
+const PRISON_CHAT = [['You owe me two cigarettes.', 'I owe you nothing.'], ['Stew again.', 'It is always stew.'], ['Did you hear the new one came in fighting?', 'They all do. Give it a week.'], ['My lawyer says three months.', 'Your lawyer said that last year.'], ['Spot me on the bar?', 'Spot yourself.']];
+// The day, by the clock: [from this hour, what, its name]. A minute of real time is 0.4 of an hour on the game's clock,
+// so the yard is one minute and the canteen two; every other minute of the day is spent behind a locked door.
+const PRISON_DAY = [[0, 'night', 'LIGHTS OUT'], [6, 'locked', 'LOCKED UP'], [12, 'yard', 'YARD TIME'], [12.4, 'meal', 'CANTEEN'], [13.2, 'locked', 'LOCKED UP'], [21, 'night', 'LIGHTS OUT']];
+const prisonDark = overlay('inset:0;background:#02030a;opacity:0;transition:opacity 1.2s');
+const prisonEl = overlay('display:none;left:50%;top:132px;transform:translateX(-50%);font-weight:bold;font-size:15px;color:#e8e6de;background:rgba(34,38,43,0.88);padding:5px 14px;border-radius:8px;text-align:center');
+let prisonClock = 0, prisonPhase = '', prisonTalk = 4, ateAt = -99, liftedAt = -99, shoveTime = 0, giftGiven = false;
+const inPrison = (p) => p.x > PRISON_PLAN.west && p.x < PRISON_PLAN.east && p.z < PRISON_PLAN.north && p.z > PRISON_PLAN.yardSouth;
+// The way from one spot to another, through the doorways rather than the walls.
+function prisonPath(from, to) {
+  const P = PRISON_PLAN, out = (p) => (p.z < P.south ? [[P.yardDoor, P.south - 1.5], [P.yardDoor, P.south + 1.6]] : p.z > P.bars && p.x < P.canteenWest ? [[p.x < 604.3 + 21.5 ? 606.45 + Math.floor((p.x - 604.3) / 4.3) * 4.3 : p.x, P.bars - 1.2]] : p.x > P.canteenWest ? [[P.canteenWest + 1.5, P.hall], [P.canteenWest - 1.5, P.hall]] : []);
+  return [...out(from), ...out(to).reverse(), [to.x, to.z]];
+}
+function sendInmate(one, x, z, sit = null) {
+  one.spot.sits = false;
+  one.seat = sit;
+  one.path = prisonPath(one.group.position, { x, z });
+  one.runTo = new THREE.Vector3(one.path[0][0], 0, one.path[0][1]);
+}
+function prisonBell(phase) {
+  const inmates = INMATES.map((spot) => (npcs.cashiers || []).find((one) => one.spot === spot)).filter(Boolean), P = PRISON_PLAN, here = player.group.position, inside = jailed > 0 && lockUp === prison;
+  if (inside || inPrison(here)) sfx('bell');
+  inmates.forEach((one, i) => {
+    if (phase === 'yard') { const lifting = one.spot.temper === 'tough'; sendInmate(one, lifting ? prison.weights.x - 1.2 - (i % 2) : P.west + 4 + ((i * 7.3) % 30), lifting ? prison.weights.z + (i % 2 ? 1 : -0.4) : P.south - 4 - ((i * 5.1) % 17)); }
+    else if (phase === 'meal') { const seat = prison.seats[(i * 3) % prison.seats.length]; sendInmate(one, seat.x, seat.z, seat); }
+    else sendInmate(one, one.spot.x, one.spot.z);
+  });
+  if (!inside) return;
+  if (phase === 'night' || phase === 'locked') { // he is put in his own cell, and the doors slide shut
+    toast(phase === 'night' ? 'The bell rings: LIGHTS OUT. The lights go off. Nothing to do but wait for morning.' : hourNow < 9 ? 'The WAKE-UP bell. The lights come on. The doors stay shut.' : 'The bell rings: back to the cells. The doors slide shut until tomorrow.');
+    if (!inPrison(here) || here.z < PRISON_PLAN.bars || Math.abs(here.x - prison.cell.x) > 2.1) setTimeout(() => { if (jailed > 0 && lockUp === prison && (prisonPhase === 'night' || prisonPhase === 'locked')) { here.copy(prison.cell); cam.yaw = Math.PI; } }, 1800);
+  } else if (phase === 'yard') toast('The yard bell. The cell doors slide open: one minute outside.');
+  else toast('The canteen bell. Two minutes. Stew is being served: press E at the counter.');
+}
+function prisonUse() { // E, inside: eat at the counter, or lift the bar in the yard
+  if (near(prison.counter.x, prison.counter.z, 2.2)) {
+    if (prisonPhase !== 'meal') return toast('Cook: "Kitchen is shut. Come back when the canteen bell goes."'), true;
+    if (gameTime - ateAt < 40) return toast('Cook: "One bowl each. Move along."'), true;
+    ateAt = gameTime;
+    health = Math.min(100, health + 25);
+    sfx('eat'); showHealth();
+    return toast('A bowl of grey stew and a slice of bread. It is hot, at least. +25 health.'), true;
+  }
+  if (near(prison.weights.x, prison.weights.z, 2.2)) {
+    if (prisonPhase !== 'yard') return false;
+    if (gameTime - liftedAt < 18) return toast('Your arms are shaking. Give it a minute before the next set.'), true;
+    liftedAt = gameTime;
+    if (stats.strength >= MAX_STAT) return toast('You press the bar ten times without breaking a sweat. You cannot get any stronger.'), true;
+    stats.strength++;
+    sfx('levelup'); showStats(); persist();
+    const moe = (npcs.cashiers || []).find((one) => one.spot?.name === 'Big Moe');
+    if (moe && Math.hypot(moe.group.position.x - player.group.position.x, moe.group.position.z - player.group.position.z) < 7) speak(moe, any(['Not bad. For a beginner.', 'Huh. Again.', 'My grandmother lifts more. But not bad.']), 3.5);
+    return toast(`You lie back on the bench and press the bar ten times. Strength ${stats.strength}/${MAX_STAT}: your punches hit harder.`), true;
+  }
+  return false;
+}
+function updatePrisonLife(dt) {
+  if (!npcs.cashiers?.length) return;
+  const here = player.group.position, inside = jailed > 0 && lockUp === prison, about = inside || Math.hypot(here.x - 624, here.z + 110) < 140;
+  if (!about) { prisonEl.style.display = 'none'; prisonDark.style.opacity = 0; return; }
+  // The bells.
+  prisonClock += dt;
+  const hour = testView.has('prisonhour') ? Number(testView.get('prisonhour')) : hourNow, at = PRISON_DAY.findLastIndex(([from]) => hour >= from), now = PRISON_DAY[at], until = at + 1 < PRISON_DAY.length ? PRISON_DAY[at + 1][0] : 30;
+  const left = Math.ceil((until - hour) / 24 * DAY_SECONDS);
+  if (now[1] !== prisonPhase) { prisonPhase = now[1]; prisonBell(prisonPhase); }
+  const night = prisonPhase === 'night', shut = night || prisonPhase === 'locked';
+  updatePrison(prison, dt, shut, night);
+  prisonDark.style.opacity = night && inside && here.z > PRISON_PLAN.south ? 0.62 : 0;
+  prisonEl.style.display = inside ? 'block' : 'none';
+  if (inside) prisonEl.textContent = `${now[2]} · next bell in ${left >= 120 ? Math.round(left / 60) + ' min' : left + 's'}${near(prison.weights.x, prison.weights.z, 2.2) && !night ? ' · E: lift weights' : near(prison.counter.x, prison.counter.z, 2.2) ? ' · E: eat' : ''}`;
+  // The inmates: along their paths, then settling where they were sent.
+  const inmates = npcs.cashiers.filter((one) => one.spot?.inmate);
+  for (const one of inmates) {
+    if (!one.path) { one.path = []; one.runTo = one.group.position.clone(); }
+    if (one.path.length && Math.hypot(one.runTo.x - one.group.position.x, one.runTo.z - one.group.position.z) < 0.4) {
+      one.path.shift();
+      if (one.path.length) one.runTo.set(one.path[0][0], 0, one.path[0][1]);
+      else if (one.seat) { one.group.rotation.y = one.seat.facing; one.spot.sits = true; }
+      else one.group.rotation.y = Math.random() * 6.28;
+    }
+    // In the yard they do not stand still for long.
+    if (prisonPhase === 'yard' && !one.path.length && one.spot.temper !== 'tough' && Math.random() < dt / 9) { one.path = [[PRISON_PLAN.west + 3 + Math.random() * 33, PRISON_PLAN.south - 3 - Math.random() * 19]]; one.runTo.set(one.path[0][0], 0, one.path[0][1]); }
+  }
+  if (!inside) return;
+  // They talk: to him, unasked, when he is near; and to each other.
+  if ((prisonTalk -= dt) <= 0 && !night) {
+    prisonTalk = 4.5 + Math.random() * 4;
+    const close = inmates.filter((one) => !one.running && Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z) < 6.5);
+    if (close.length && Math.random() < 0.7) {
+      const who = close[Math.floor(Math.random() * close.length)];
+      if (!who.spot.sits) who.group.rotation.y = Math.atan2(here.x - who.group.position.x, here.z - who.group.position.z);
+      speak(who, any(PRISON_TALK[who.spot.temper]), 3.6);
+      if (who.spot.temper === 'friendly' && !giftGiven && Math.random() < 0.4) { giftGiven = true; bag.cigarettes += 2; showBag(); setTimeout(() => toast('Smiley slips you two cigarettes. "Welcome present. Do not tell Grady."'), 1500); }
+    } else {
+      const pair = inmates.filter((one) => !one.running), a = pair[Math.floor(Math.random() * pair.length)], b = a && pair.find((one) => one !== a && Math.hypot(one.group.position.x - a.group.position.x, one.group.position.z - a.group.position.z) < 6);
+      if (a && b) { const [first, second] = any(PRISON_CHAT); speak(a, first, 3); setTimeout(() => speak(b, second, 3), 1700); }
+    }
+  }
+  if (night && Math.random() < dt / 7) { const who = any(inmates); speak(who, any(['Zzz...', 'Keep it down!', 'Somebody is snoring again.', 'Lights out means SHUT UP.', '...is it morning yet?']), 3); }
+  // A hothead does not like being crowded: stand in his face and he swings.
+  const angry = inmates.find((one) => one.spot.temper === 'hothead' && !one.running && Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z) < 1.25);
+  shoveTime = angry && !night ? shoveTime + dt : 0;
+  if (shoveTime > 2.6) {
+    shoveTime = -3;
+    angry.group.rotation.y = Math.atan2(here.x - angry.group.position.x, here.z - angry.group.position.z);
+    speak(angry, any(['I TOLD you to move!', 'Too close, fresh meat!', 'Back off!']), 2.5);
+    playStrike('punch');
+    hurtPlayer(7);
+    toast(`${angry.spot.name} swings at you. Keep your distance from that one.`);
+  }
+}
+
 // People doing things about town: some sitting on the benches outside the buildings (a few of them on their
 // phones), and some standing on the pavement, looking at a phone or waiting with a bag of shopping.
 const IDLE_NAMES = ['Nadia', 'Felix', 'Rosalind', 'Omar', 'Priya', 'Hector', 'Simone', 'Leon', 'Camila', 'Reggie', 'Ines', 'Dwayne', 'Mei', 'Curtis', 'Paloma', 'Stan', 'Zoe', 'Abel'];
@@ -752,7 +883,7 @@ let arresting = false;
 const wantedEl = overlay('display:none;left:18px;top:54px;font-weight:bold;font-size:18px;color:#fff3e0;background:rgba(160,25,15,0.85);padding:5px 14px;border-radius:8px');
 // He is taken to whichever station is nearer: Palm Ave's, or Miami's (where the cells are upstairs).
 let lockUp = policeStation.userData;
-const nearestStation = () => (player.group.position.x > 2300 && player.group.position.z < -500 ? cuba.police : player.group.position.x > 2300 ? airport.police : player.group.position.x > 330 ? miamiPD.userData : policeStation.userData); // Kingston, Miami or Palm Ave
+const nearestStation = () => (player.group.position.x > 2300 && player.group.position.z < -500 ? cuba.police : player.group.position.x > 2300 ? airport.police : prison); // Cuba, Kingston, or (anywhere on the mainland) Miami State Prison
 // level: how serious it is. An ordinary crime is one star, killing somebody two, killing an officer or cracking the vault three.
 // Every further crime while he is already wanted adds a star, up to six. At six, every officer shoots on sight.
 let lastCrimeAt = -99;
@@ -830,11 +961,12 @@ function arrest() {
     const fine = Math.min(money, FINE);
     money -= fine;
     showMoney();
+    const days = stars >= 4 ? 2 : 1; // an ordinary offence is a day inside; a serious one (four stars or more) is two
     wanted = 0;
     stars = 0;
     arrests++;
     sfx('cell');
-    jailed = jailMinutes() * 60;
+    jailed = days * DAY_SECONDS;
     arresting = false;
     lockUp = nearestStation();
     player.group.position.copy(lockUp.cell);
@@ -842,7 +974,7 @@ function arrest() {
     cam.yaw = Math.PI;
     fadeEl.style.opacity = 0;
     persist();
-    toast(`Arrested! You are fined G$ ${fine} and locked in the cells for ${jailMinutes()} minute${jailMinutes() > 1 ? 's' : ''}. This is arrest number ${arrests}.`);
+    toast(`Arrested! You are fined G$ ${fine} and sentenced to ${days === 1 ? 'one day' : 'two days'} in the cells (${days} hour${days > 1 ? 's' : ''} of real time), or G$ ${BAIL} bail. This is arrest number ${arrests}.`);
   }, 1100);
 }
 // Bail: pay to walk out of the cells straight away.
@@ -865,7 +997,7 @@ function payBail() {
 }
 function updatePolice(dt) {
   if (testView.has('wanted') && wanted <= 0 && jailed <= 0 && !arresting && !updatePolice.done) { updatePolice.done = true; commitCrime(Number(testView.get('wanted')) || 1); } // ?wanted starts a chase
-  if (testView.has('jail') && !updatePolice.done) { updatePolice.done = true; jailed = 999; lockUp = testView.get('jail') === 'kingston' ? airport.police : testView.get('jail') === 'miami' ? miamiPD.userData : policeStation.userData; player.group.position.copy(lockUp.cell); }
+  if (testView.has('jail') && !updatePolice.done) { updatePolice.done = true; jailed = 999; lockUp = testView.get('jail') === 'kingston' ? airport.police : testView.get('jail') === 'miami' ? miamiPD.userData : testView.get('jail') === 'palm' ? policeStation.userData : prison; player.group.position.copy(lockUp.cell); }
   if (wanted > 0) {
     // The search only winds down while no officer is close.
     const close = (npcs.officers || []).some((cop) => cop.state !== 'dead' && near(cop.group.position.x, cop.group.position.z, 25));
@@ -4384,6 +4516,7 @@ const WAGES = 250, WAGE_WAIT = 60;
 let wagesAt = -WAGE_WAIT;
 function useKey() {
   if (workout) return;
+  if (jailed > 0 && lockUp === prison && prisonUse()) return; // the canteen counter, or the weights
   if (jailed > 0) return payBail();
   if (trim || trip) return;
   if (phoneOpen) return setPhone(false);
@@ -4871,6 +5004,7 @@ const npcs = createNpcs(scene, MAP_SIZE / 2, testView.has('npc') ? new THREE.Vec
    cuba.barman, ...cuba.people,                                    // the barman on the plaza in Cuba
    ...airport.builders,                            // the two builders in Kingston
    airport.police.officer, ...airport.police.prisoners, // Kingston's desk sergeant and the four prisoners in its cells
+   prison.cook, prison.guard, ...INMATES,          // the prison's cook, a guard and seven inmates
    ...idlers,                                      // people sitting on benches, on their phones, waiting with shopping
    MIRAGE.barman, ...MIRAGE.people,                // the barman, the dancers and the drinkers in Mirage
    ...football.spots,                              // the five footballers on the pitch inside the track
@@ -5337,6 +5471,7 @@ function step(dt) {
   updateIllness(dt);
   updateSmuggle();
   notePlace(dt);
+  updatePrisonLife(dt);
   updateRoadSheen(dt);
   updateReactions(dt);
   updateArrivals(dt);

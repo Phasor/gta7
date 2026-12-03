@@ -108,6 +108,7 @@ const SOUNDS = {
   boom: () => { tone(70, 0.5, { type: 'sine', to: 28, volume: 0.55 }); noise(0.55, { freq: 900, to: 90, volume: 0.5 }); noise(0.3, { filter: 'bandpass', freq: 2600, q: 1.5, volume: 0.22, delay: 0.02 }); for (let i = 0; i < 5; i++) tone(1800 + Math.random() * 2600, 0.07, { volume: 0.03, delay: 0.12 + i * 0.07 }); }, // a car hitting something hard: the thud, the crunch of metal, and bits tinkling down
   thud: () => { tone(95, 0.16, { to: 50, volume: 0.3 }); noise(0.14, { freq: 500, volume: 0.25 }); },
   skid: () => noise(0.35, { filter: 'bandpass', freq: 1500 + Math.random() * 500, q: 7, volume: 0.07, attack: 0.04 }),
+  bell: () => { for (let ring = 0; ring < 14; ring++) { tone(1900, 0.09, { type: 'square', volume: 0.05, delay: ring * 0.11 }); tone(2850, 0.09, { volume: 0.04, delay: ring * 0.11 }); } }, // the prison bell: a long, hard electric ring
   horn: () => { tone(415, 0.42, { type: 'square', volume: 0.07 }); tone(523, 0.42, { type: 'square', volume: 0.06 }); },
   crash: () => { noise(0.4, { freq: 1800, to: 200, volume: 0.4 }); tone(110, 0.3, { type: 'sawtooth', to: 45, volume: 0.3 }); noise(0.25, { filter: 'highpass', freq: 3500, volume: 0.12, delay: 0.05 }); },
   snip: () => { tone(3200, 0.03, { type: 'square', volume: 0.05 }); tone(2400, 0.03, { type: 'square', volume: 0.05, delay: 0.07 }); },
