@@ -19,16 +19,35 @@ const BASE = 0.15;       // the lobby floor is a small step up from the pavement
 const NEAR_EDGE = -9, FAR_EDGE = 0; // the outer edges of the street's pavements
 const css = (hex) => `#${new THREE.Color(hex).getHexString()}`;
 
-// A facade: an 8 x 8 grid of windows, plus a matching picture of which are lit at night.
+// What the glass reflects: a picture of the sky all round, with a line of buildings along the horizon.
+let mirror = null;
+function skyMirror() {
+  if (mirror) return mirror;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 256;
+  const ctx = canvas.getContext('2d'), sky = ctx.createLinearGradient(0, 0, 0, 256);
+  sky.addColorStop(0, '#3f7fc4'); sky.addColorStop(0.42, '#9cc8ea'); sky.addColorStop(0.5, '#e9eef0'); sky.addColorStop(0.52, '#8a8f8c'); sky.addColorStop(1, '#4a4d4c');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, 512, 256);
+  for (let i = 0; i < 14; i++) { ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.beginPath(); ctx.ellipse(Math.random() * 512, 40 + Math.random() * 60, 20 + Math.random() * 40, 5 + Math.random() * 8, 0, 0, 7); ctx.fill(); } // clouds
+  for (let x = 0; x < 512; x += 6 + Math.random() * 14) { const tall = 6 + Math.random() * 34, wide = 6 + Math.random() * 12; ctx.fillStyle = ['#7d8790', '#a39a8c', '#6c7f8c', '#b8a898'][(Math.random() * 4) | 0]; ctx.fillRect(x, 130 - tall, wide, tall); } // the buildings across the street
+  mirror = new THREE.CanvasTexture(canvas);
+  mirror.mapping = THREE.EquirectangularReflectionMapping;
+  mirror.colorSpace = THREE.SRGBColorSpace;
+  return mirror;
+}
+const skins = []; // every facade's material, so the windows can come on at night
+
+// A facade: an 8 x 8 grid of windows, plus a matching picture of the rooms that are lit at night.
 function facade(style, wallHex, glassCss) {
-  const cell = 64, size = cell * 8;
+  const cell = 64, size = cell * 8, FINE = 2; // (the paint is drawn at twice the detail of everything else)
   const windows = [];
-  const map = canvasTexture(size, (ctx) => {
+  const map = canvasTexture(size * FINE, (ctx) => {
+    ctx.scale(FINE, FINE);
     ctx.fillStyle = css(wallHex);
     ctx.fillRect(0, 0, size, size);
-    speckle(ctx, size, 6000, 0.035);
+    speckle(ctx, size, 9000, 0.03);
     // Paint is never one even colour: it is mottled where it went on thick and thin, faded in patches by the sun,
-    // darker where the damp gets in, and crazed with hairline cracks.
+    // darker where the damp gets in, patched where it was touched up, and crazed with hairline cracks.
     for (let i = 0; i < 46; i++) {
       const x = Math.random() * size, y = Math.random() * size, r = 40 + Math.random() * 110, blot = ctx.createRadialGradient(x, y, 0, x, y, r), light = Math.random() < 0.5;
       blot.addColorStop(0, `rgba(${light ? '255,250,235' : '50,42,34'},${0.05 + Math.random() * 0.07})`);
@@ -42,8 +61,18 @@ function facade(style, wallHex, glassCss) {
       ctx.fillRect(Math.random() * size, 0, 2 + Math.random() * 5, size);
     }
     if (style !== 'glass') {
-      ctx.strokeStyle = 'rgba(40,34,28,0.22)'; ctx.lineWidth = 0.8;
+      for (let i = 0; i < 5; i++) { // squares touched up later with a tin of not quite the same colour
+        const x = Math.random() * size, y = Math.random() * size, w = 18 + Math.random() * 46, h = 14 + Math.random() * 34;
+        ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,250' : '90,80,70'},0.07)`; ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = 'rgba(60,50,40,0.06)'; ctx.lineWidth = 0.6; ctx.strokeRect(x, y, w, h);
+      }
+      for (let i = 0; i < 60; i++) { // brush and roller marks
+        ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},0.025)`;
+        ctx.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 2, 20 + Math.random() * 60);
+      }
+      ctx.strokeStyle = 'rgba(40,34,28,0.22)'; ctx.lineWidth = 0.6;
       for (let i = 0; i < 9; i++) { let x = Math.random() * size, y = Math.random() * size, a = Math.random() * 6.28; ctx.beginPath(); ctx.moveTo(x, y); for (let step = 0; step < 6; step++) { a += (Math.random() - 0.5) * 1.2; x += Math.cos(a) * 9; y += Math.sin(a) * 9; ctx.lineTo(x, y); } ctx.stroke(); }
+      for (let i = 0; i < 12; i++) { const x = Math.random() * size, y = Math.random() * size; ctx.fillStyle = 'rgba(120,112,100,0.5)'; ctx.beginPath(); ctx.ellipse(x, y, 1 + Math.random() * 2.5, 0.8 + Math.random() * 2, Math.random() * 3, 0, 7); ctx.fill(); ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fillRect(x - 2, y + 1.5, 4, 0.8); } // chips where the paint has flaked off
     }
     for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
       const x = col * cell, y = row * cell;
@@ -59,8 +88,12 @@ function facade(style, wallHex, glassCss) {
         ctx.fillRect(x, y, cell, cell);
         ctx.fillStyle = `rgba(0,0,0,${Math.random() * 0.14})`;
         ctx.fillRect(x, y, cell, cell);
+        if (Math.random() < 0.3) { ctx.fillStyle = 'rgba(235,235,225,0.35)'; ctx.fillRect(x + 2, y, cell - 2, 6 + Math.random() * 22); }               // a blind part-way down
+        ctx.save(); ctx.beginPath(); ctx.rect(x + 2, y, cell - 2, cell - 14); ctx.clip();                                                             // the sky's shine, slanting across the pane
+        ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.beginPath(); const lean = Math.random() * 30; ctx.moveTo(x + 8 + lean, y); ctx.lineTo(x + 22 + lean, y); ctx.lineTo(x + 2 + lean, y + cell); ctx.lineTo(x - 12 + lean, y + cell); ctx.fill(); ctx.restore();
         ctx.fillStyle = 'rgba(15,25,35,0.6)';
         ctx.fillRect(x, y + cell - 13, cell, 13);
+        ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fillRect(x, y, cell, 2.5);                                                                             // the shadow under each floor band
         ctx.fillStyle = 'rgba(210,220,225,0.8)';
         ctx.fillRect(x, y, 2, cell);
         ctx.fillRect(x, y + cell - 14, cell, 1.5);
@@ -69,30 +102,51 @@ function facade(style, wallHex, glassCss) {
       }
       const wide = style === 'condo';
       const wx = x + (wide ? 7 : 17), wy = y + 12, ww = wide ? 50 : 30, wh = wide ? 40 : 38;
+      const course = ctx.createLinearGradient(0, y, 0, y + 9);                 // the shadow of the floor line above, soft on the paint
+      course.addColorStop(0, 'rgba(30,24,18,0.26)'); course.addColorStop(1, 'rgba(30,24,18,0)');
+      ctx.fillStyle = course; ctx.fillRect(x, y, cell, 9);
       const drip = ctx.createLinearGradient(0, wy + wh, 0, y + cell);          // the stain that runs down from every sill
-      drip.addColorStop(0, 'rgba(45,38,30,0.2)'); drip.addColorStop(1, 'rgba(45,38,30,0)');
+      drip.addColorStop(0, 'rgba(45,38,30,0.24)'); drip.addColorStop(1, 'rgba(45,38,30,0)');
       ctx.fillStyle = drip;
       ctx.fillRect(wx + 1, wy + wh + 4, 4, y + cell - wy - wh - 4); ctx.fillRect(wx + ww - 5, wy + wh + 4, 4, y + cell - wy - wh - 4);
+      ctx.save();                                     // the soft shade that gathers round an opening, deepest beneath it
+      ctx.shadowColor = 'rgba(20,14,8,0.5)'; ctx.shadowBlur = 9; ctx.shadowOffsetX = -2 * FINE; ctx.shadowOffsetY = 4 * FINE;
       ctx.fillStyle = 'rgba(0,0,0,0.28)';             // the opening in the wall: dark all round, where the wall's thickness shows
       ctx.fillRect(wx - 5, wy - 5, ww + 10, wh + 10);
+      ctx.restore();
       ctx.fillStyle = 'rgba(255,255,255,0.3)';        // ...its bottom ledge and one side catch the light
       ctx.fillRect(wx - 5, wy + wh + 1, ww + 10, 4); ctx.fillRect(wx + ww + 1, wy - 5, 4, wh + 10);
-      ctx.fillStyle = 'rgba(0,0,0,0.3)';              // shadow thrown under the sill
-      ctx.fillRect(wx - 4, wy + wh + 5, ww + 10, 3);
+      const under = ctx.createLinearGradient(0, wy + wh + 5, 0, wy + wh + 13); // shadow thrown under the sill, fading down the wall
+      under.addColorStop(0, 'rgba(0,0,0,0.42)'); under.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = under; ctx.fillRect(wx - 6, wy + wh + 5, ww + 10, 8);
       ctx.fillStyle = '#f2efe6';                      // frame
       ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
+      // The glass: by day it shows the sky above and the dark shapes of the buildings opposite below, and here and
+      // there you can see past the shine into the room.
       const pane = ctx.createLinearGradient(0, wy, 0, wy + wh);
-      pane.addColorStop(0, '#6f8b98');
-      pane.addColorStop(1, glassCss);
+      pane.addColorStop(0, '#a9c9dc'); pane.addColorStop(0.5, '#6f8b98'); pane.addColorStop(1, glassCss);
       ctx.fillStyle = pane;
       ctx.fillRect(wx, wy, ww, wh);
-      if (Math.random() < 0.55) {                     // blinds or curtains, drawn part-way
-        ctx.fillStyle = ['rgba(240,235,220,0.75)', 'rgba(215,200,170,0.7)', 'rgba(190,205,215,0.7)'][(Math.random() * 3) | 0];
-        ctx.fillRect(wx, wy, ww, wh * (0.25 + Math.random() * 0.55));
+      ctx.save(); ctx.beginPath(); ctx.rect(wx, wy, ww, wh); ctx.clip();
+      if (Math.random() < 0.3) {                      // looking in: a dim room, a lampshade, the back of a chair
+        ctx.fillStyle = 'rgba(18,22,28,0.72)'; ctx.fillRect(wx, wy, ww, wh);
+        ctx.fillStyle = 'rgba(230,200,150,0.5)'; ctx.fillRect(wx + 4 + Math.random() * (ww - 12), wy + 6, 5, 4);
+        ctx.fillStyle = 'rgba(70,60,52,0.8)'; ctx.fillRect(wx + Math.random() * (ww - 14), wy + wh - 9, 12, 9);
+      } else {                                        // the skyline across the street, mirrored
+        for (let bx = wx; bx < wx + ww; bx += 4 + Math.random() * 7) { ctx.fillStyle = `rgba(40,52,64,${0.3 + Math.random() * 0.25})`; const tall = wh * (0.2 + Math.random() * 0.3); ctx.fillRect(bx, wy + wh - tall, 4 + Math.random() * 6, tall); }
       }
-      const eave = ctx.createLinearGradient(0, wy, 0, wy + wh * 0.4);            // the shadow of the wall above falls across the top of the glass
-      eave.addColorStop(0, 'rgba(0,0,0,0.42)'); eave.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = eave; ctx.fillRect(wx, wy, ww, wh * 0.4);
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';       // a slanting shine
+      const lean = Math.random() * ww * 0.6; ctx.beginPath(); ctx.moveTo(wx + lean + 6, wy); ctx.lineTo(wx + lean + 13, wy); ctx.lineTo(wx + lean - 3, wy + wh); ctx.lineTo(wx + lean - 10, wy + wh); ctx.fill();
+      ctx.restore();
+      if (Math.random() < 0.55) {                     // blinds or curtains, drawn part-way
+        const drop = wh * (0.25 + Math.random() * 0.55);
+        ctx.fillStyle = ['rgba(240,235,220,0.8)', 'rgba(215,200,170,0.75)', 'rgba(190,205,215,0.75)'][(Math.random() * 3) | 0];
+        ctx.fillRect(wx, wy, ww, drop);
+        ctx.fillStyle = 'rgba(0,0,0,0.08)'; for (let slat = wy + 2; slat < wy + drop; slat += 2.5) ctx.fillRect(wx, slat, ww, 0.6);
+      }
+      const eave = ctx.createLinearGradient(0, wy, 0, wy + wh * 0.45);           // the shadow of the wall above falls across the top of the glass
+      eave.addColorStop(0, 'rgba(0,0,0,0.5)'); eave.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = eave; ctx.fillRect(wx, wy, ww, wh * 0.45);
       ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(wx, wy, 3, wh);            // ...and of its side
       ctx.fillStyle = '#f2efe6';                      // glazing bars
       ctx.fillRect(wx + ww / 2 - 1, wy, 2, wh);
@@ -100,17 +154,46 @@ function facade(style, wallHex, glassCss) {
       windows.push([wx, wy, ww, wh]);
     }
   }, 1, 1);
-  const lit = canvasTexture(size, (ctx) => {
+  // The rooms behind the glass, as they look lit up at night. Fewer than half are lit, and no two are alike.
+  const lit = canvasTexture(size * FINE, (ctx) => {
+    ctx.scale(FINE, FINE);
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, size, size);
     for (const [wx, wy, ww, wh] of windows) {
       if (Math.random() > 0.42) continue;
-      ctx.fillStyle = ['#ffd98a', '#ffe9b8', '#bfe4ff', '#ffc070'][(Math.random() * 4) | 0];
-      ctx.globalAlpha = 0.6 + Math.random() * 0.4;
-      ctx.fillRect(wx, wy, ww, wh);
+      ctx.save(); ctx.beginPath(); ctx.rect(wx, wy, ww, wh); ctx.clip();
+      const strength = 0.55 + Math.random() * 0.45;
+      if (style === 'glass') {                        // an office: cold strip lights along the ceiling, desks and screens below
+        ctx.fillStyle = `rgba(${Math.random() < 0.7 ? '205,225,240' : '255,226,170'},${strength * 0.75})`; ctx.fillRect(wx, wy, ww, wh);
+        ctx.fillStyle = `rgba(255,255,255,${strength})`; for (let lx = wx + 4; lx < wx + ww - 8; lx += 16) ctx.fillRect(lx, wy + 4, 10, 2);
+        ctx.fillStyle = 'rgba(20,24,30,0.75)'; for (let dx = wx + 3; dx < wx + ww - 8; dx += 14) { ctx.fillRect(dx, wy + wh - 12, 10, 12); if (Math.random() < 0.5) ctx.fillRect(dx + 3, wy + wh - 22, 4, 10); }
+        ctx.fillStyle = 'rgba(120,190,255,0.9)'; for (let dx = wx + 5; dx < wx + ww - 8; dx += 14) if (Math.random() < 0.5) ctx.fillRect(dx, wy + wh - 17, 5, 4);
+      } else if (Math.random() < 0.14) {              // somebody watching television in the dark
+        ctx.fillStyle = 'rgba(40,70,120,0.55)'; ctx.fillRect(wx, wy, ww, wh);
+        const glow = ctx.createRadialGradient(wx + ww * 0.3, wy + wh * 0.75, 0, wx + ww * 0.3, wy + wh * 0.75, ww * 0.7);
+        glow.addColorStop(0, 'rgba(150,200,255,0.95)'); glow.addColorStop(1, 'rgba(60,100,170,0)');
+        ctx.fillStyle = glow; ctx.fillRect(wx, wy, ww, wh);
+      } else {                                        // a room: a lamp, and the light falling away from it
+        const tone = ['255,217,138', '255,233,184', '255,192,112', '255,238,214', '214,232,255'][(Math.random() * 5) | 0];
+        ctx.fillStyle = `rgba(${tone},${strength * 0.6})`; ctx.fillRect(wx, wy, ww, wh);
+        const lx = wx + ww * (0.2 + Math.random() * 0.6), ly = wy + wh * (0.15 + Math.random() * 0.3), lamp = ctx.createRadialGradient(lx, ly, 0, lx, ly, ww * 0.8);
+        lamp.addColorStop(0, `rgba(255,250,235,${strength})`); lamp.addColorStop(0.25, `rgba(${tone},${strength * 0.7})`); lamp.addColorStop(1, `rgba(${tone},0)`);
+        ctx.fillStyle = lamp; ctx.fillRect(wx, wy, ww, wh);
+        ctx.fillStyle = 'rgba(30,20,14,0.6)';         // what is in it, in silhouette
+        if (Math.random() < 0.5) ctx.fillRect(wx + Math.random() * (ww - 16), wy + wh - 8, 16, 8);                                                       // a sofa or a table
+        if (Math.random() < 0.3) { const px = wx + 5 + Math.random() * (ww - 10); ctx.beginPath(); ctx.arc(px, wy + wh - 17, 3, 0, 7); ctx.fill(); ctx.fillRect(px - 4, wy + wh - 14, 8, 14); } // somebody standing at the window
+        if (Math.random() < 0.35) { ctx.fillRect(wx + 4 + Math.random() * (ww - 14), wy + 8, 7, 5); }                                                    // a picture on the far wall
+        const drawn = Math.random();
+        if (drawn < 0.35) { ctx.fillStyle = 'rgba(60,30,20,0.45)'; const fold = ww * (0.12 + Math.random() * 0.14); ctx.fillRect(wx, wy, fold, wh); ctx.fillRect(wx + ww - fold, wy, fold, wh); } // curtains pulled back
+        else if (drawn < 0.55) { ctx.fillStyle = 'rgba(0,0,0,0.35)'; for (let slat = wy + 1; slat < wy + wh; slat += 3) ctx.fillRect(wx, slat, ww, 1); }                                          // blinds, with the light coming through the slats
+      }
+      ctx.restore();
+      ctx.fillStyle = '#000';                         // the glazing bars stay dark against the light
+      if (style !== 'glass') { ctx.fillRect(wx + ww / 2 - 1, wy, 2, wh); if (ww < 40) ctx.fillRect(wx, wy + wh / 2 - 1, ww, 2); }
     }
   }, 1, 1);
-  map.anisotropy = 4;
+  map.anisotropy = 8;
+  lit.anisotropy = 4;
   const relief = canvasTexture(size, (ctx) => { // how far each part stands out: white is proud of the wall, black is set back
     ctx.fillStyle = style === 'glass' ? '#777' : '#b4b4b4';
     ctx.fillRect(0, 0, size, size);
@@ -123,11 +206,23 @@ function facade(style, wallHex, glassCss) {
       ctx.fillStyle = '#1c1c1c'; ctx.fillRect(wx, wy, ww, wh);                 // the glass, furthest back
     }
   }, 1, 1);
-  return new THREE.MeshStandardMaterial({
+  // Where it shines: paint is dull and glass is smooth and mirror-like. (Green: how rough. Blue: how much like a mirror.)
+  const shine = canvasTexture(size, (ctx) => {
+    ctx.fillStyle = style === 'glass' ? 'rgb(0,110,90)' : 'rgb(0,225,0)';
+    ctx.fillRect(0, 0, size, size);
+    if (style !== 'glass') for (let i = 0; i < 2500; i++) { ctx.fillStyle = `rgba(0,${Math.random() < 0.5 ? 255 : 150},0,0.2)`; ctx.fillRect(Math.random() * size, Math.random() * size, 3, 3); } // (paint is glossier in some places than others)
+    ctx.fillStyle = style === 'glass' ? 'rgb(0,22,170)' : 'rgb(0,26,150)';
+    for (const [wx, wy, ww, wh] of windows) ctx.fillRect(wx, wy, ww, wh);
+  }, 1, 1);
+  shine.colorSpace = THREE.NoColorSpace;
+  const skin = new THREE.MeshStandardMaterial({
     bumpMap: relief, bumpScale: style === 'glass' ? 1.2 : 2.6,
-    map, emissiveMap: lit, emissive: 0xffffff, emissiveIntensity: 0.6,
-    roughness: style === 'glass' ? 0.12 : 0.85, metalness: style === 'glass' ? 0.55 : 0,
+    map, emissiveMap: lit, emissive: 0xffffff, emissiveIntensity: 0.1,
+    roughness: 1, metalness: 1, roughnessMap: shine, metalnessMap: shine,
+    envMap: skyMirror(), envMapIntensity: 1,
   });
+  skins.push(skin);
+  return skin;
 }
 
 // A box whose sides are covered in windows, one bay wide and one storey high each.
@@ -1091,6 +1186,8 @@ export function createCity(scene, startX) {
 export function updateCity(city, playerPosition, dt) {
   // The ground neon is dim by day and comes up to full strength at night.
   const night = 1 - (daylight.value - 0.14) / 0.86;
+  // The rooms come on as it gets dark; and by night there is no bright sky left for the glass to mirror.
+  for (const skin of skins) { skin.emissiveIntensity = 0.04 + 1.3 * Math.max(0, night - 0.25) / 0.75; skin.envMapIntensity = 0.12 + 0.9 * (1 - night); }
   for (const glow of city.glows) {
     glow.material.color.copy(glow.base).multiplyScalar(0.5 + 0.5 * night);
     glow.halo.opacity = 0.06 + 0.5 * night;

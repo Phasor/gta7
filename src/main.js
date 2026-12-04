@@ -29,11 +29,13 @@ import { createCourt, updateCourt } from './basketball.js';
 import { createSeaLife, updateSeaLife } from './sealife.js';
 import { createBank, setVaultDoor, VAULT_PEOPLE, portrait } from './bank.js';
 import { createDogs, updateDogs, findDogHit, dogNear, hurtDog, patDog } from './dogs.js';
-import { createTraffic, updateTraffic, createIslandTraffic, updateIslandTraffic, stopAhead } from './traffic.js';
+import { createTraffic, updateTraffic, createIslandTraffic, updateIslandTraffic, stopAhead, ranRed } from './traffic.js';
 import { createMap, updateMap, toggleMap } from './map.js';
 import { createAirport, updateAirport, updatePlane, resetPlane, onJamaica } from './airport.js';
 import { createCuba } from './cuba.js';
 import { createPrison, updatePrison, PRISON_PLAN } from './prison.js';
+import { createArcade, createArcadeGames } from './arcade.js';
+import { buildSolids, pushOutSolids, pushOutPerson, pushOutCar, showSolids, solids } from './solid.js';
 import { createFootball, updateFootball } from './football.js';
 import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
@@ -2420,6 +2422,9 @@ function updateRoads(dt) {
   }
 }
 function roadPrompts() {
+  if (trip?.ferry) { usePrompt.textContent = 'On the ferry to Miami. Enjoy the crossing.'; usePrompt.style.display = 'block'; return; }
+  if (arcadeSpot() >= 0 && !arcadeGames.playing && !chatOpen) { usePrompt.textContent = `Press E to play ${arcadeHall.cabinets[arcadeSpot()].name}  ·  G$ ${ARCADE_PRICE}`; usePrompt.style.display = 'block'; return; }
+  if (ferryDesk() && !chatOpen) { usePrompt.textContent = `Press E to take the ferry to Miami  ·  G$ ${FERRY_FARE}`; usePrompt.style.display = 'block'; return; }
   if (trip) { usePrompt.textContent = trip.tour ? 'Sightseeing over Miami. Sit back and look out of the window.' : `Flying to ${trip.to.name}. Sit back.`; usePrompt.style.display = 'block'; return; }
   if (atDoctor() && !chatOpen) { const fee = doctorBill(), doc = atDoctor(); usePrompt.textContent = fee ? `Press E to be treated by ${doc.name} (${doc.jm ? jd(fee * JM_RATE) : gs(fee)})` : `Press E for a check-up with ${doc.name}`; usePrompt.style.display = 'block'; return; }
   if (fxOpen && !islandAtm()) setFx(false);
@@ -2453,13 +2458,128 @@ shelterIslands(seaParts); // (the lagoons round both islands are sheltered from 
 airport.stations.push(cuba.station);
 airport.tills.push(...cuba.tills);
 
+// --- Nothing can be walked through ------------------------------------------------------------------
+// Once everything has been built, whatever is drawn and stands in the way is made solid (see solid.js). Each frame
+// the player is then slid out of those things, out of other people, and out of cars.
+let solidReady = false;
+function keepSolid() {
+  if (!player.bones || boarding || trip || downed) return;
+  const here = player.group.position;
+  if (!solidReady) {
+    solidReady = true;
+    const movers = new Set([player.group, cabCar.group, ambulance, streetCar, pursuit.car, airport.shuttle.group, airport.ferry.group, ...vehicles.map((one) => one.group), ...traffic.map((one) => one.group), ...islandTraffic.map((one) => one.group)]);
+    const count = buildSolids(scene, movers);
+    if (testView.has('solids')) { console.log(`TEST solids: ${count}`); if (testView.get('solids') === 'show') showSolids(scene); }
+  }
+  pushOutSolids(here, 0.35);
+  if (jailed <= 0 || lockUp === prison) {
+    const held = npcs.grip?.victim;
+    for (const npc of npcs) if (npc.state !== 'dead' && npc !== held && !npc.floored && npc.group.visible) pushOutPerson(here, npc.group.position);
+    for (const one of npcs.cashiers || []) if (one.dead <= 0 && one !== held && one.group.visible && !one.spot?.swimmer) pushOutPerson(here, one.group.position);
+    for (const cop of npcs.officers || []) if (cop.state !== 'dead' && cop !== held && cop.group.visible) pushOutPerson(here, cop.group.position);
+  }
+  for (const car of vehicles) {
+    if (car.plane || !car.group.visible) continue;
+    const size = car.size || (car.scooter || car.bike ? { hw: 0.3, hl: 0.85 } : car.own ? { hw: 1.0, hl: 2.75 } : { hw: 0.93, hl: 2.4 });
+    pushOutCar(here, car.group.position, car.group.rotation.y, size.hw, size.hl, 0.25);
+  }
+  for (const car of traffic) if (car.group.visible) pushOutCar(here, car.group.position, car.group.rotation.y, 0.93, 2.3, 0.25);
+  for (const car of islandTraffic) if (car.group.visible) pushOutCar(here, car.group.position, car.group.rotation.y, car.bike ? 0.3 : 0.93, car.bike ? 0.9 : 2.3, 0.25);
+}
+// --- Gator Arcade -------------------------------------------------------------------------------------
+// A small arcade on Brew St, next door to the barber. Three machines, G$ 1 a game. Press E at a machine.
+const ARCADE_PRICE = 1;
+const arcadeHall = createArcade(scene, 644, -36.7);
+const arcadeGames = createArcadeGames((name) => sfx(name));
+const arcadeSpot = () => (driving || boating || trip || jailed > 0 ? -1 : arcadeHall.cabinets.findIndex((one) => near(one.x, one.z, 1.0) && player.group.position.y < 2));
+function playArcade() {
+  const which = arcadeSpot();
+  if (which < 0) return;
+  if (money < ARCADE_PRICE) return sfx('error'), toast(`The machine wants G$ ${ARCADE_PRICE}, and your pockets are empty.`);
+  money -= ARCADE_PRICE;
+  showMoney(); persist();
+  sfx('coin');
+  arcadeGames.start(which);
+}
+// --- Red lights -------------------------------------------------------------------------------------
+// The lights are for the player too. Drive through a red one and, if a police officer is near enough to see, it is a star.
+const redWatch = { car: null, x: 0 };
+function ranRedLight() {
+  const seen = (npcs.officers || []).some((cop) => cop.state !== 'dead' && near(cop.group.position.x, cop.group.position.z, 70));
+  sfx('horn');
+  if (seen && jailed <= 0) { commitCrime(1); toast('You ran a red light, and a police officer saw you do it.'); }
+  else toast('You ran a red light. No police about, this time.');
+}
+// --- The ferry --------------------------------------------------------------------------------------
+// Captain Marlon's ferry, the Island Queen, sails from the jetty at Jamaica's western tip to the pier in Miami.
+// It is slower than the plane, and cheaper.
+const FERRY_FARE = 50;
+let ferryBoat = null;
+const theFerry = () => (ferryBoat ??= { group: airport.ferry.group, ferry: true, autopilot: true, own: true, camFar: 8, name: 'ferry', voice: 'jeep', speed: 0, heading: airport.ferry.heading, engine: null, spinners: [], steerers: [] });
+const ferryDesk = () => !driving && !boating && !trip && Math.abs(player.group.position.x - airport.ferry.desk.x) < 3.4 && Math.abs(player.group.position.z - airport.ferry.desk.z) < 2.4 && player.group.position.y < 3;
+function boardFerry() {
+  if (storm > 0.1 || (stormDay() && hourNow > STORM_FROM - 0.5 && hourNow < STORM_TO)) return sfx('error'), toast('Captain Marlon: "No sailing till the hurricane pass."');
+  if (money < FERRY_FARE) return sfx('error'), toast(`The ferry is G$ ${FERRY_FARE}. You only have G$ ${money} on you.`);
+  money -= FERRY_FARE;
+  showMoney();
+  sfx('buy');
+  gun.equipped = false;
+  knifeOut = false;
+  fadeEl.style.opacity = 1;
+  afterFade(() => {
+    const boat = theFerry(), from = airport.ferry.home.clone(), to = new THREE.Vector3(seaParts.pier.to + 24, 0, seaParts.pier.z - 13);
+    trip = { ferry: true, from: { land: from }, to: { land: to, name: 'Miami' }, time: 0, length: Number(testView.get('ferrytime')) || 55, last: from.clone() };
+    truck = boat;
+    driving = true;
+    setEngine(boat, true);
+    sfx('horn');
+    fadeEl.style.opacity = 0;
+    toast('The Island Queen casts off for Miami. About a minute across.');
+  });
+}
+function sailTrip(dt) {
+  const boat = theFerry(), { from, to } = trip;
+  trip.time += dt;
+  const u = Math.min(1, trip.time / trip.length), e = u * u * (3 - 2 * u);
+  tripSpot.lerpVectors(from.land, to.land, e);
+  const dx = tripSpot.x - trip.last.x, dz = tripSpot.z - trip.last.z, flat = Math.hypot(dx, dz);
+  if (flat > 0.001) {
+    let turn = Math.atan2(dx, dz) - boat.heading;
+    turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+    boat.heading += turn * Math.min(1, 1.5 * dt);
+  }
+  boat.speed = flat / Math.max(dt, 1e-4);
+  tripSpot.y = swellAt(tripSpot.x, tripSpot.z) * 0.3;                       // she rides the swell, rolling a little
+  boat.group.position.copy(tripSpot);
+  boat.group.rotation.set(Math.sin(gameTime * 0.9) * 0.012, boat.heading, Math.sin(gameTime * 0.6) * 0.02);
+  trip.last.copy(tripSpot);
+  if (u < 1 || trip.ending) return;
+  trip.ending = true;                                                       // alongside: off he gets, onto the pier
+  fadeEl.style.opacity = 1;
+  afterFade(() => {
+    driving = false;
+    setEngine(boat, false);
+    boat.speed = 0;
+    boat.heading = airport.ferry.heading;                                   // (she goes back to Jamaica for the next sailing)
+    boat.group.position.copy(airport.ferry.home);
+    boat.group.rotation.set(0, boat.heading, 0);
+    truck = homeTruck;
+    player.group.visible = true;
+    player.group.position.set(seaParts.pier.to - 5, 0.8, seaParts.pier.z);
+    player.group.rotation.y = -Math.PI / 2;
+    cam.yaw = Math.PI / 2;
+    fadeEl.style.opacity = 0;
+    toast('The Island Queen ties up at the pier. Welcome to Miami.');
+    trip = null;
+  });
+}
 // --- Plane tickets ---------------------------------------------------------------------------------
 // The check-in desk at Miami Airport, and the ticket huts on Jamaica and at the Palm Ave airfield,
 // sell seats on the yellow airliner. Buy one and it flies you there.
 const FARES = { 'miami-key': 60, 'miami-palm': 20, 'key-palm': 70, 'miami-cuba': 70, 'key-cuba': 40, 'palm-cuba': 80 }, TOUR_FARE = 15;
 const fare = (a, b) => FARES[`${a.key}-${b.key}`] ?? FARES[`${b.key}-${a.key}`];
 let ticketOpen = false, trip = null;
-const afterFade = (then) => (testView.has('ticket') ? then() : setTimeout(then, 900)); // (straight away when testing)
+const afterFade = (then) => (testView.has('ticket') || testView.has('ferry') ? then() : setTimeout(then, 900)); // (straight away when testing)
 // Anywhere along the front of the check-in desks counts, and anywhere round a ticket hut (even behind it).
 const ticketDesk = () => {
   if (driving || boating || trip) return null;
@@ -2508,6 +2628,7 @@ function ticketKey(code) {
 }
 const tripSpot = new THREE.Vector3();
 function flyTrip(dt) {
+  if (trip.ferry) return sailTrip(dt);
   const plane = airport.shuttle, { from, to } = trip;
   trip.time += dt;
   const u = Math.min(1, trip.time / trip.length), e = u * u * (3 - 2 * u);
@@ -3297,7 +3418,7 @@ function headsTurn(range = 24) { // something loud has happened where he is
 }
 function updateReactions(dt) {
   dodgeTalk -= dt;
-  if (!driving || truck.plane || Math.abs(truck.speed) < 4) return;
+  if (!driving || truck.plane || truck.ferry || Math.abs(truck.speed) < 4) return;
   const car = truck.group.position, way = truck.speed > 0 ? 1 : -1, fx = Math.sin(truck.heading) * way, fz = Math.cos(truck.heading) * way, reach = 5 + Math.abs(truck.speed) * 0.7;
   for (const one of npcs) {
     if (one.away || one.state === 'dead' || one.officer) continue;
@@ -4529,6 +4650,8 @@ function useKey() {
   if (islandAtm()) return setFx(true);
   if (atAltar()) return pray();
   if (atIrieBar()) return buyRound();
+  if (arcadeSpot() >= 0) return playArcade();
+  if (ferryDesk()) return boardFerry();
   if (ticketOpen) return setTickets(false);
   if (ticketDesk()) return setTickets(true);
   if (barberOpen) return setBarber(false);
@@ -4954,10 +5077,10 @@ function updateCamera() {
   const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw); // camera right
 
   // Point the camera looks at: the character's upper back, nudged sideways.
-  const height = boating ? (boating.fishing ? 3.4 : 1.9) : driving ? (truck.plane ? 3.2 : 1.9) : cam.height - crouchDrop(player); // camera dips when crouching
+  const height = boating ? (boating.fishing ? 3.4 : 1.9) : driving ? (truck.plane || truck.ferry ? 3.2 : 1.9) : cam.height - crouchDrop(player); // camera dips when crouching
   // Aiming pulls the camera in closer and further over the shoulder.
   const shoulder = driving || boating ? 0 : cam.shoulder + 0.2 * player.aim;
-  const distance = boating ? cam.distance * (boating.fishing ? 4.4 : 1.7) : driving ? cam.distance * (truck.plane ? truck.camFar || 5.2 : 2.1) : cam.distance * (1 - 0.4 * player.aim); // further back to fit the truck in
+  const distance = boating ? cam.distance * (boating.fishing ? 4.4 : 1.7) : driving ? cam.distance * (truck.plane || truck.ferry ? truck.camFar || 5.2 : 2.1) : cam.distance * (1 - 0.4 * player.aim); // further back to fit the truck in
   lookAt.set(p.x + rx * shoulder, p.y + height, p.z + rz * shoulder);
 
   const flat = Math.cos(cam.pitch) * distance;
@@ -5012,7 +5135,7 @@ const npcs = createNpcs(scene, MAP_SIZE / 2, testView.has('npc') ? new THREE.Vec
    BIGGS, BENNY, CUSTOMS,                          // the cigarette run: the man with the crates, the buyer, and the customs officer
    ...airport.barPeople, ...airport.shopPeople,    // (and the shopkeepers, the jerk chef and the pastor)
    //                           // the barman and the regulars at the beach bar on Jamaica
-   airport.clerk, ...airport.stations.filter((one) => one.seller).map((one) => one.seller), // the people who sell plane tickets
+   airport.clerk, ...airport.stations.filter((one) => one.seller).map((one) => one.seller), airport.ferry.seller, // the people who sell plane tickets, and the ferry captain
                                     // the check-in desk at the airport
    garage.mechanic, barberShop.barber,             // the mechanic and the barber on Brew St
    seaParts.guard.post,                            // the lifeguard on the beach
@@ -5228,6 +5351,8 @@ function step(dt) {
   crosshair.style.display = gun.equipped && !driving && !boating ? 'block' : 'none';
 
   if (testView.has('drive') && !driving && player.bones) toggleDriving(); // ?drive starts at the wheel with the pedal down
+  if (testView.has('arcade') && !playArcade.tested && player.bones) { playArcade.tested = true; arcadeGames.start(Number(testView.get('arcade')) || 0); } // ?arcade=1 starts the second machine's game
+  if (testView.has('ferry') && !trip && !boardFerry.tested && player.bones) { boardFerry.tested = true; boardFerry(); } // ?ferry buys a ticket and sails
   if (testView.has('sail') && !boating && player.bones) { boating = lake.boats[0]; } // ?sail starts in a boat with the throttle open
   updateLake(lake, time, dt, boating, { throttle: testView.has('sail') ? 1 : input.z, steer: testView.has('sail') ? 0.25 : -input.x, cut: input.jump });
   updateJetSkis(seaParts, time, dt, boating, { throttle: testView.has('ski') ? 1 : input.z, steer: testView.has('ski') ? 0.12 : -input.x, brake: input.jump });
@@ -5269,6 +5394,18 @@ function step(dt) {
       }
     } else updateTruck(truck, { throttle: testView.has('drive') ? 1 : input.z, steer: -input.x, handbrake: input.jump }, dt, MAP_SIZE / 2);
     if (driving) player.group.position.copy(truck.group.position); // the rest of the world follows the truck (unless a flight has just let him off)
+    if (driving && truck.ferry) { // a ferry passenger stands out on the fore deck
+      player.group.visible = true;
+      player.group.position.x += Math.sin(truck.heading) * 8.5;
+      player.group.position.z += Math.cos(truck.heading) * 8.5;
+      player.group.position.y += 1.66;
+      player.group.rotation.set(0, truck.heading, 0);
+    }
+    if (driving && !truck.plane && !truck.ferry) { // red lights are for him too
+      const carX = truck.group.position.x;
+      if (redWatch.car === truck && Math.abs(truck.speed) > 4 && ranRed(redWatch.x, carX, truck.group.position.z)) ranRedLight();
+      redWatch.car = truck; redWatch.x = carX;
+    }
     if (driving && truck.bike) { // on a motorbike he can be seen, sitting astride it
       player.group.visible = true;
       player.group.position.x -= Math.sin(truck.heading) * 0.22;
@@ -5300,6 +5437,7 @@ function step(dt) {
     updateStrangle(dt, input);
     updateMelee(dt, input);
     updatePlayer(player, input, cam.yaw, dt, MAP_SIZE / 2);
+    keepSolid();
   }
   speedo.style.display = driving || boating ? 'block' : 'none';
   if (driving || boating) speedo.textContent = `${Math.round(Math.abs((boating || truck).speed) * 2.237)} mph` + (driving && truck.plane ? ` · ${Math.round(truck.group.position.y * 3.28)} ft · throttle ${Math.round(truck.throttle * 100)}%` : '') + (driving && truck.dents ? ` · ${truck.dents} dent${truck.dents > 1 ? 's' : ''}` : '');

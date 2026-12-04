@@ -192,8 +192,8 @@ export function seaBedAt(position) {
 // How deep the lake is at a spot: 0 on land or on a jetty, getting deeper away from the bank.
 export function waterDepthAt(position) {
   if (sea.active && position.x > sea.x) { // the sea shelves gently away from the beach
+    if (sea.docks.some((d) => position.x > d.minX && position.x < d.maxX && position.z > d.minZ && position.z < d.maxZ)) return 0; // (a jetty is dry, even off an island)
     for (const land of sea.lands) { const depth = land(position.x, position.z); if (depth !== undefined) return depth; }
-    if (sea.docks.some((d) => position.x > d.minX && position.x < d.maxX && position.z > d.minZ && position.z < d.maxZ)) return 0;
     return Math.min(2, (position.x - sea.x) * 0.12);
   }
   if (!water.active) return 0;

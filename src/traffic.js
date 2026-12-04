@@ -30,6 +30,12 @@ export function stopAhead(x, dir, speed = 8) {
   }
   return room;
 }
+// Did something that went from wasX to x along the main road just cross a stop line while its light was red?
+export function ranRed(wasX, x, z) {
+  if (z > -1.2 || z < -7.8 || wasX === x) return false;
+  const dir = x > wasX ? 1 : -1;
+  return SIGNALS.some((signal) => { const line = signal.x - dir * signal.half; return (wasX - line) * dir < 0 && (x - line) * dir >= 0 && lightOf(signal) === 'red'; });
+}
 function createSignals(scene) {
   const flat = (color, roughness = 0.6, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, ...extra });
   const steel = flat(0x3a3f44, 0.5, { metalness: 0.5 }), housing = flat(0x16181a, 0.7), white = flat(0xe8e6de, 0.8);

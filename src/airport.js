@@ -1075,6 +1075,46 @@ export function createAirport(scene) {
     scene.add(shade);
   }
   const keyHut = hut(kx - 170, kz - 20, KEY, 'BACK TO THE MAINLAND');
+  // --- The ferry to Miami: a wooden jetty off the island's western tip, a ticket hut on it, and the ferry tied up at the end ---
+  const FDECK = 0.82, fz = kz + 20;
+  let ferry;
+  {
+    const plank = plain(0x8a6a48, 0.85), pile = plain(0x5a4630, 0.9);
+    block(scene, plank, 64, 0.14, 4.4, kx - 440, FDECK - 0.07, fz);                                  // out from the sand, 64 m
+    block(scene, plank, 9, 0.14, 4, kx - 428, FDECK - 0.07, fz - 4.2);                               // a wider part, for the hut
+    for (let px = kx - 471; px <= kx - 409; px += 6) for (const side of [-1, 1]) { block(scene, pile, 0.28, 3.2, 0.28, px, 0, fz + side * 2.1); if (side > 0 || px < kx - 433 || px > kx - 423) block(scene, pile, 0.12, 1.0, 0.12, px, FDECK + 0.5, fz + side * 2.1); }
+    block(scene, pile, 62, 0.08, 0.1, kx - 440, FDECK + 1.0, fz + 2.1);                              // a handrail down one side
+    addFloor(kx - 472, kx - 408, fz - 2.2, fz + 2.2, FDECK);
+    addFloor(kx - 432.5, kx - 423.5, fz - 6.2, fz - 2.2, FDECK);
+    sea.docks.push({ minX: kx - 472, maxX: kx - 408, minZ: fz - 2.2, maxZ: fz + 2.2 }, { minX: kx - 432.5, maxX: kx - 423.5, minZ: fz - 6.2, maxZ: fz - 2.2 });
+    const ferryHut = hut(kx - 428, fz - 4.4, FDECK, 'FERRY TO MIAMI  G$ 50');
+    // The ferry herself (her bow is toward +z, like every vehicle).
+    const boat = new THREE.Group(), white = plain(0xf2f0e8, 0.5), blue = plain(0x1f5fa8, 0.5), glass = plain(0x1a2a36, 0.2, { metalness: 0.4 }), red = plain(0xc2362b, 0.6);
+    block(boat, white, 7, 2.2, 24, 0, 0.5, 0);
+    block(boat, blue, 7.08, 0.45, 24.08, 0, 0.45, 0);
+    for (const [paint, tall, y] of [[white, 2.2, 0.5], [blue, 0.45, 0.45]]) { const bow = block(boat, paint, 4.95 + (paint === blue ? 0.06 : 0), tall, 4.95 + (paint === blue ? 0.06 : 0), 0, y, 12); bow.rotation.y = Math.PI / 4; }
+    block(boat, plain(0x9a8a6a, 0.9), 6.6, 0.06, 23.6, 0, 1.63, 0);                                   // the deck
+    block(boat, white, 5.6, 2.4, 11, 0, 2.85, -3);                                                    // the passenger cabin
+    block(boat, glass, 5.68, 0.9, 10, 0, 3.15, -3);
+    block(boat, white, 6.2, 0.14, 11.8, 0, 4.1, -3);
+    block(boat, white, 4, 1.8, 3.4, 0, 5.0, 0.5);                                                     // the wheelhouse on top
+    block(boat, glass, 4.06, 0.8, 3.0, 0, 5.2, 0.7);
+    block(boat, white, 4.4, 0.12, 3.9, 0, 5.95, 0.5);
+    const funnel = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.8, 2.4, 14), red); funnel.position.set(0, 5.3, -5.5); funnel.castShadow = true; boat.add(funnel);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.72, 0.5, 14), plain(0x16181c, 0.6)); band.position.set(0, 6.3, -5.5); boat.add(band);
+    for (const side of [-1, 1]) {                                                                     // rails round the open deck, and her name
+      block(boat, white, 0.06, 0.06, 23, side * 3.3, 2.6, 0);
+      for (let rz = -11; rz <= 11; rz += 2.2) block(boat, white, 0.06, 1.0, 0.06, side * 3.3, 2.1, rz);
+      const name = block(boat, sign('ISLAND QUEEN', 'KINGSTON · MIAMI', '#f2f0e8', '#1f5fa8', 512, 128), 0.05, 0.9, 3.6, side * 3.53, 1.05, 7);
+      name.castShadow = false;
+    }
+    block(boat, white, 6.6, 0.06, 0.06, 0, 2.6, -11.5);
+    boat.position.set(kx - 486, 0, fz);
+    boat.rotation.y = -Math.PI / 2;
+    scene.add(boat);
+    ferry = { group: boat, home: new THREE.Vector3(kx - 486, 0, fz), heading: -Math.PI / 2, desk: ferryHut.desk,
+      seller: { ...ferryHut.seller, y: FDECK, name: 'Captain Marlon', skin: 'dark', say: 'Press E for the ferry to Miami. Fifty Gator Bucks, cheaper than the plane.' } };
+  }
   // --- The running track: a 200-metre oval with six lanes, between the airstrip and the south shore ---
   const TR = 100 / (2 * Math.PI), trackX = kx - 140, trackZ = kz + 46, LANE = 1.2, trackOut = TR + 6 * LANE + 0.2;
   {
@@ -1187,7 +1227,7 @@ export function createAirport(scene) {
     { x: yardX - 1.2, z: yardZ + 1.6, facing: 0, name: 'Foreman Clive', skin: 'dark', special: true, dye: 'prison', say: 'Kingston Works. Storm mash it up, we build it back.' },
     { x: yardX + 1.4, z: yardZ + 1.7, facing: 0.3, name: 'Shorty the builder', skin: 'tan', special: true, dye: 'prison', say: 'Mi have di hammer. Him have di plan.' },
   ];
-  return { cottages, flood, builders, yard: { x: yardX, z: yardZ }, planes, stations, barPeople, home, doctor, track, police, beachFlag, swimmers, islandRoad, junglePalms, tills, shopPeople, islandAtms, altar, barSpot: { x: kx + bar[0] + 0.9, z: kz + bar[1] + 1.6 }, liner: { group: liner, phase: 'away', timer: 8, speed: 0 },
+  return { ferry, cottages, flood, builders, yard: { x: yardX, z: yardZ }, planes, stations, barPeople, home, doctor, track, police, beachFlag, swimmers, islandRoad, junglePalms, tills, shopPeople, islandAtms, altar, barSpot: { x: kx + bar[0] + 0.9, z: kz + bar[1] + 1.6 }, liner: { group: liner, phase: 'away', timer: 8, speed: 0 },
     shuttle: { group: shuttle, plane: true, own: true, autopilot: true, camFar: 13, name: 'airliner', speed: 0, heading: 0, throttle: 1, takeoff: 0, engine: null, spinners: [], steerers: [] },
     clerk: { x: tx - 10.65, z: tz - 2.3, facing: 0, name: 'Gloria at check-in', special: true, say: 'Press E for a ticket. Or the red propeller plane and the blue jet are out on the apron, if you want to fly yourself.' } };
 }
