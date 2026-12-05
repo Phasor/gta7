@@ -5351,7 +5351,7 @@ function step(dt) {
   crosshair.style.display = gun.equipped && !driving && !boating ? 'block' : 'none';
 
   if (testView.has('drive') && !driving && player.bones) toggleDriving(); // ?drive starts at the wheel with the pedal down
-  if (testView.has('arcade') && !playArcade.tested && player.bones) { playArcade.tested = true; arcadeGames.start(Number(testView.get('arcade')) || 0); } // ?arcade=1 starts the second machine's game
+  if (testView.has('arcade') && !playArcade.tested && player.bones) { playArcade.tested = true; arcadeGames.start(Number(testView.get('arcade')) || 0); (testView.get('keys') || '').split(',').filter(Boolean).forEach((code, i) => setTimeout(() => { window.dispatchEvent(new KeyboardEvent('keydown', { code })); window.dispatchEvent(new KeyboardEvent('keyup', { code })); }, 600 + i * 500)); } // ?arcade=1 starts the second machine's game
   if (testView.has('ferry') && !trip && !boardFerry.tested && player.bones) { boardFerry.tested = true; boardFerry(); } // ?ferry buys a ticket and sails
   if (testView.has('sail') && !boating && player.bones) { boating = lake.boats[0]; } // ?sail starts in a boat with the throttle open
   updateLake(lake, time, dt, boating, { throttle: testView.has('sail') ? 1 : input.z, steer: testView.has('sail') ? 0.25 : -input.x, cut: input.jump });

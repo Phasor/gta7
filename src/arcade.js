@@ -220,22 +220,32 @@ export function createArcadeGames(sfx) {
   function batAndBall() {
     const me = { y: SH / 2, score: 0 }, it = { y: SH / 2, score: 0 }, ball = { x: SW / 2, y: SH / 2, vx: 0, vy: 0 }, BAT = 74;
     let wait = 1;
-    const serve = (toward) => { Object.assign(ball, { x: SW / 2, y: SH / 2, vx: 0, vy: 0 }); wait = 1; ball.next = [toward * 300, (Math.random() - 0.5) * 260]; };
+    let slip = 0; // how far off the middle of its bat the machine is aiming, this shot
+    const serve = (toward) => { Object.assign(ball, { x: SW / 2, y: SH / 2, vx: 0, vy: 0 }); wait = 0.8; ball.next = [toward * 390, (Math.random() - 0.5) * 320]; };
     serve(Math.random() < 0.5 ? -1 : 1);
     return {
       over: '',
       update(dt) {
         me.y = Math.max(BAT / 2 + 40, Math.min(SH - BAT / 2 - 8, me.y + ((held('ArrowDown', 'KeyS') ? 1 : 0) - (held('ArrowUp', 'KeyW') ? 1 : 0)) * 380 * dt));
-        const aim = ball.vx > 0 ? ball.y + (ball.vy > 0 ? 14 : -14) : SH / 2;                               // the machine follows the ball, but cannot quite keep up with a fast one
-        it.y = Math.max(BAT / 2 + 40, Math.min(SH - BAT / 2 - 8, it.y + Math.max(-1, Math.min(1, (aim - it.y) / 14)) * 250 * dt));
+        // The machine works out where the ball is going to arrive (off the walls and all) and gets there early. It is
+        // quick, and only beaten by a fast ball sent to the far corner.
+        let aim = SH / 2;
+        if (ball.vx > 0) {
+          const top = 46, bottom = SH - 14, span = bottom - top;
+          let lands = ball.y + ball.vy * (SW - 30 - ball.x) / ball.vx - top;
+          lands = ((lands % (2 * span)) + 2 * span) % (2 * span);
+          aim = top + (lands > span ? 2 * span - lands : lands) + slip;
+        }
+        it.y = Math.max(BAT / 2 + 40, Math.min(SH - BAT / 2 - 8, it.y + Math.max(-1, Math.min(1, (aim - it.y) / 8)) * 345 * dt));
         if (wait > 0) { wait -= dt; if (wait <= 0) [ball.vx, ball.vy] = ball.next; return; }
         ball.x += ball.vx * dt; ball.y += ball.vy * dt;
         if (ball.y < 46 || ball.y > SH - 14) { ball.vy = -ball.vy; ball.y = Math.max(46, Math.min(SH - 14, ball.y)); sfx('click'); }
         for (const [bat, x, way] of [[me, 30, 1], [it, SW - 30, -1]]) {
           if (ball.vx * way < 0 && Math.abs(ball.x - x) < 10 && Math.abs(ball.y - bat.y) < BAT / 2 + 6) {
-            ball.vx = way * Math.min(760, Math.abs(ball.vx) * 1.07 + 12);                                    // faster off every bat
-            ball.vy = (ball.y - bat.y) / (BAT / 2) * 330;                                                    // and the edge of the bat sends it off at an angle
+            ball.vx = way * Math.min(900, Math.abs(ball.vx) * 1.09 + 16);                                    // faster off every bat
+            ball.vy = (ball.y - bat.y) / (BAT / 2) * 400;                                                    // and the edge of the bat sends it off at an angle
             ball.x = x + way * 10; sfx('click');
+            slip = (Math.random() - 0.5) * 56;
           }
         }
         if (ball.x < -12 || ball.x > SW + 12) {
@@ -255,84 +265,191 @@ export function createArcadeGames(sfx) {
     };
   }
 
-  // ---- Brew St Brawl: one round against Razor. Punch, kick, jump and block. ----
+  // ---- Brew St Brawl: one round, one against one. Four fighters, each with a special move, a strength and a weakness. ----
   function brawl() {
-    const FLOOR = 396, make = (x, facing, colour, belt) => ({ x, y: 0, vy: 0, facing, colour, belt, hp: 100, act: '', t: 0, cool: 0, stun: 0, guard: false, landed: false });
-    const me = make(190, 1, '#e8e6de', '#1c5fd0'), foe = make(450, -1, '#ff7a1e', '#14161c');
-    let clock = 60, intro = 1.3, think = 0;
-    const MOVES = { punch: { time: 0.26, hit: 0.1, reach: 74, hurt: 7 }, kick: { time: 0.46, hit: 0.2, reach: 96, hurt: 12 } };
-    const begin = (who, move) => { if (!who.act && who.cool <= 0 && who.stun <= 0) { who.act = move; who.t = 0; who.landed = false; who.guard = false; } };
-    const run = (who, other, dt, walk, jump, guard) => {
-      who.cool -= dt; who.stun -= dt;
-      who.facing = other.x > who.x ? 1 : -1;
-      who.guard = guard && !who.act && who.stun <= 0 && who.y === 0;
-      if (who.stun <= 0 && !who.guard) who.x += walk * (who.act ? 60 : 210) * dt;
-      who.x = Math.max(40, Math.min(SW - 40, who.x));
-      if (jump && who.y === 0 && who.stun <= 0 && !who.act) who.vy = 560;
-      who.y = Math.max(0, who.y + who.vy * dt); who.vy = who.y > 0 ? who.vy - 1500 * dt : 0;
-      if (who.act) {
-        const move = MOVES[who.act];
-        who.t += dt;
-        if (!who.landed && who.t >= move.hit) {
-          who.landed = true;
-          if (Math.abs(other.x - who.x) < move.reach && Math.abs(other.y - who.y) < 70 && (other.x - who.x) * who.facing > 0) {
-            const blocked = other.guard;
-            other.hp = Math.max(0, other.hp - move.hurt * (blocked ? 0.2 : 1));
-            if (!blocked) other.stun = 0.22;
-            other.x += who.facing * (blocked ? 8 : 22);
-            sfx(blocked ? 'click' : 'punch');
-          }
-        }
-        if (who.t >= move.time) { who.act = ''; who.cool = 0.12; }
-      }
+    const FLOOR = 396;
+    const FIGHTERS = [
+      { name: 'SPARK', colour: '#f2c21e', belt: '#1c5fd0', hp: 95, pace: 1.12, reach: 0.88, jump: 1, wide: 24, special: 'shock', move: 'STORM SKIN',
+        power: 'Crackles with electricity: shocks anyone close, over and over', weak: 'Short arms, and he cannot move while he sparks' },
+      { name: 'DRIFTER', colour: '#3a6ea8', belt: '#c0281e', hp: 100, pace: 1, reach: 1, jump: 1, wide: 26, special: 'blast', move: 'PALM BLAST',
+        power: 'Throws a ball of force right across the street', weak: 'Wide open for a moment after every blast' },
+      { name: 'COIL', colour: '#7a4fd0', belt: '#e8e6de', hp: 84, pace: 0.84, reach: 1.28, jump: 1.1, wide: 20, special: 'stretch', move: 'LONG ARM',
+        power: 'Stretchy arms and legs: hits from further off than anyone', weak: 'Slow on his feet, and easy to hurt' },
+      { name: 'BIG TUNA', colour: '#2a9a8a', belt: '#14161c', hp: 128, pace: 0.74, reach: 1, jump: 0.62, wide: 40, special: 'slaps', move: 'HUNDRED HANDS',
+        power: 'A blur of slaps, five hits in a row. Takes a lot of punishment', weak: 'Slow, and he barely leaves the ground when he jumps' },
+    ];
+    const MOVES = {
+      punch: { time: 0.26, hits: [0.1], reach: 74, hurt: 7 }, kick: { time: 0.46, hits: [0.2], reach: 96, hurt: 12 },
+      shock: { time: 0.95, hits: [0.15, 0.35, 0.55, 0.75], reach: 86, hurt: 6, around: true, rooted: true, rest: 0.3 },
+      blast: { time: 0.5, hits: [], throwAt: 0.2, rest: 0.5, rooted: true },
+      stretch: { time: 0.55, hits: [0.26], reach: 235, hurt: 11, rest: 0.25 },
+      slaps: { time: 0.9, hits: [0.14, 0.29, 0.44, 0.59, 0.74], reach: 84, hurt: 4.2, rest: 0.25 },
     };
-    const figure = (who) => {
-      const x = who.x, base = FLOOR - who.y, f = who.facing, hit = who.stun > 0, swing = who.act ? Math.sin(Math.min(1, who.t / MOVES[who.act].time) * Math.PI) : 0;
-      ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.ellipse(x, FLOOR + 4, 30 - who.y * 0.05, 7, 0, 0, 7); ctx.fill();
-      ctx.save(); ctx.translate(x, base); if (hit) ctx.rotate(-f * 0.18);
-      ctx.strokeStyle = who.colour; ctx.lineCap = 'round'; ctx.lineWidth = 13;
+    const make = (x, facing) => ({ x, y: 0, vy: 0, facing, hp: 100, act: '', t: 0, cool: 0, stun: 0, guard: false, done: 0, wait: 0, kind: FIGHTERS[0] });
+    const me = make(190, 1), foe = make(450, -1), balls = [];
+    const choose = (who, kind) => { who.kind = kind; who.hp = who.full = kind.hp; };
+    choose(me, FIGHTERS[1]); choose(foe, FIGHTERS[0]);
+    let clock = 60, intro = 1.3, think = 0, mode = null, stage = 'mode'; // stage: choosing how to play, then who to be, then the fight
+    const LEVELS = {
+      Digit1: { name: 'EASY', think: [0.34, 0.3], hit: 0.34, block: 0.12, pace: 0.6, hurt: 0.7 },
+      Digit2: { name: 'MEDIUM', think: [0.16, 0.2], hit: 0.55, block: 0.45, pace: 0.8, hurt: 1 },
+      Digit3: { name: 'HARD', think: [0.07, 0.11], hit: 0.78, block: 0.8, pace: 1, hurt: 1.25 },
+      Digit4: { name: 'TWO PLAYERS', two: true, hurt: 1 },
+    };
+    const begin = (who, move) => {
+      if (move === 'special') { if (who.wait > 0) return; move = who.kind.special; }
+      if (who.act || who.cool > 0 || who.stun > 0) return;
+      if (MOVES[move].rest !== undefined) who.wait = 1.3;                    // a special cannot be used again straight away
+      who.act = move; who.t = 0; who.done = 0; who.guard = false;
+    };
+    const strike = (who, other, hurt, push = 22) => {
+      const blocked = other.guard;
+      other.hp = Math.max(0, other.hp - hurt * (who === foe ? mode.hurt : 1) * (blocked ? 0.2 : 1));
+      if (!blocked) other.stun = 0.22;
+      other.x += (other.x > who.x ? 1 : -1) * (blocked ? 8 : push);
+      sfx(blocked ? 'click' : 'punch');
+    };
+    const run = (who, other, dt, walk, jump, guard) => {
+      who.cool -= dt; who.stun -= dt; who.wait -= dt;
+      who.facing = other.x > who.x ? 1 : -1;
+      const move = MOVES[who.act];
+      who.guard = guard && !who.act && who.stun <= 0 && who.y === 0;
+      if (who.stun <= 0 && !who.guard && !move?.rooted) who.x += walk * (who.act ? 60 : 210) * who.kind.pace * dt;
+      who.x = Math.max(40, Math.min(SW - 40, who.x));
+      if (jump && who.y === 0 && who.stun <= 0 && !who.act) who.vy = 560 * who.kind.jump;
+      who.y = Math.max(0, who.y + who.vy * dt); who.vy = who.y > 0 ? who.vy - 1500 * dt : 0;
+      if (!move) return;
+      who.t += dt;
+      if (who.stun > 0 && move.rest !== undefined) { who.act = ''; return; }  // knocked out of a special
+      while (who.done < move.hits.length && who.t >= move.hits[who.done]) {
+        who.done++;
+        const reach = move.reach * (move.around ? 1 : who.kind.reach), gap = other.x - who.x;
+        if (Math.abs(gap) < reach && Math.abs(other.y - who.y) < 74 && (move.around || gap * who.facing > 0)) strike(who, other, move.hurt, move.around ? 30 : 22);
+      }
+      if (move.throwAt && !who.thrown && who.t >= move.throwAt) { who.thrown = true; balls.push({ x: who.x + who.facing * 34, y: 96, vx: who.facing * 430, from: who, to: other }); sfx('click'); }
+      if (who.t >= move.time) { who.act = ''; who.thrown = false; who.cool = move.rest ?? 0.12; }
+    };
+    const figure = (who, x = who.x, base = FLOOR - who.y, scale = 1) => {
+      const f = who.facing, kind = who.kind, hit = who.stun > 0, move = MOVES[who.act], swing = move ? Math.sin(Math.min(1, who.t / move.time) * Math.PI) : 0, now = performance.now();
+      if (scale === 1) { ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.ellipse(x, FLOOR + 4, 30 - who.y * 0.05, 7, 0, 0, 7); ctx.fill(); }
+      ctx.save(); ctx.translate(x, base); ctx.scale(scale, scale); if (hit) ctx.rotate(-f * 0.18);
+      ctx.strokeStyle = kind.colour; ctx.lineCap = 'round'; ctx.lineWidth = kind.wide * 0.5;
       const limb = (x0, y0, x1, y1) => { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); };
-      const kicking = who.act === 'kick', punching = who.act === 'punch', step = who.y === 0 ? Math.sin(x * 0.09) * 8 : 12;
+      const kicking = who.act === 'kick', step = who.y === 0 && scale === 1 ? Math.sin(x * 0.09) * 8 : who.y > 0 ? 12 : 6, far = kind.reach;
       limb(-f * 4, -62, -f * 14 - step, 0);                                                              // back leg
-      if (kicking) limb(f * 4, -62, f * (20 + swing * 62), -62 + (1 - swing) * 50); else limb(f * 4, -62, f * 14 + step, who.y > 0 ? -14 : 0); // front leg, or the kick
-      ctx.lineWidth = 26; limb(0, -70, 0, -112);                                                         // body
-      ctx.strokeStyle = who.belt; ctx.lineWidth = 7; limb(-13, -72, 13, -72);
-      ctx.strokeStyle = who.colour; ctx.lineWidth = 11;
+      if (kicking) limb(f * 4, -62, f * (20 + swing * 62 * far), -62 + (1 - swing) * 50); else limb(f * 4, -62, f * 14 + step, who.y > 0 ? -14 : 0); // front leg, or the kick
+      ctx.lineWidth = kind.wide; limb(0, -70, 0, -112);                                                  // body
+      ctx.strokeStyle = kind.belt; ctx.lineWidth = 7; limb(-kind.wide / 2, -72, kind.wide / 2, -72);
+      ctx.strokeStyle = kind.colour; ctx.lineWidth = kind.wide * 0.42;
       if (who.guard) { limb(f * 2, -108, f * 20, -122); limb(f * 6, -100, f * 24, -110); }               // arms up
-      else { limb(-f * 6, -108, f * 10, -90); if (punching) limb(f * 6, -108, f * (22 + swing * 54), -108); else limb(f * 6, -108, f * 22, -96); }
+      else if (who.act === 'slaps') for (let hand = 0; hand < 4; hand++) limb(f * 6, -108, f * (40 + ((now / 28 + hand * 9) % 36)), -124 + hand * 13); // a blur of hands
+      else if (who.act === 'shock') { limb(-f * 6, -108, -f * 26, -128); limb(f * 6, -108, f * 26, -128); }                                              // arms flung wide
+      else if (who.act === 'blast') { limb(f * 6, -108, f * (24 + swing * 22), -100); limb(f * 2, -104, f * (22 + swing * 22), -92); }                   // both palms out
+      else { limb(-f * 6, -108, f * 10, -90); if (who.act === 'punch' || who.act === 'stretch') limb(f * 6, -108, f * (22 + swing * (who.act === 'stretch' ? 205 : 54 * far)), -108); else limb(f * 6, -108, f * 22, -96); }
       ctx.fillStyle = '#e0a878'; ctx.beginPath(); ctx.arc(f * 3, -130, 14, 0, 7); ctx.fill();
-      ctx.fillStyle = who.belt; ctx.fillRect(f * 3 - 14, -140, 28, 6);                                   // headband
-      ctx.fillStyle = '#000'; ctx.fillRect(f * 3 + f * 5 - 2, -132, 4, 4);
+      ctx.fillStyle = kind.belt;
+      if (kind.special === 'shock') { for (let spike = -2; spike <= 2; spike++) { ctx.beginPath(); ctx.moveTo(f * 3 + spike * 6 - 4, -140); ctx.lineTo(f * 3 + spike * 7, -156 - Math.abs(spike % 2) * 5); ctx.lineTo(f * 3 + spike * 6 + 4, -140); ctx.fill(); } } // hair standing on end
+      else if (kind.special === 'blast') { ctx.fillRect(f * 3 - 15, -146, 30, 9); ctx.fillRect(f * 3 + (f > 0 ? 8 : -22), -139, 14, 4); }                                                                                                                              // a cap
+      else if (kind.special === 'stretch') ctx.fillRect(f * 3 - 14, -138, 28, 4);                                                                                                                                                                                      // a thin band round a bald head
+      else { ctx.beginPath(); ctx.arc(f * 3, -130, 14.5, Math.PI, 0); ctx.fill(); ctx.fillRect(f * 3 - 14.5, -131, 29, 5); }                                                                                                                                           // a wrestler's mask
+      ctx.fillStyle = '#000'; ctx.fillRect(f * 3 + f * 5 - 2, -130, 4, 4);
+      if (who.act === 'shock') { // lightning jumping off him
+        ctx.strokeStyle = '#9fe8ff'; ctx.lineWidth = 2.5;
+        for (let bolt = 0; bolt < 7; bolt++) { const turn = Math.random() * 6.28; let bx = Math.cos(turn) * 22, by = -92 + Math.sin(turn) * 40; ctx.beginPath(); ctx.moveTo(bx, by); for (let kink = 0; kink < 3; kink++) { bx += Math.cos(turn) * 16 + (Math.random() - 0.5) * 18; by += Math.sin(turn) * 16 + (Math.random() - 0.5) * 18; ctx.lineTo(bx, by); } ctx.stroke(); }
+      }
       ctx.restore();
     };
+    const keysFor = (two) => (two ? 'J/L move · I jump · K block · O punch · P kick · U ' : 'A/D move · W jump · S block · F punch · G kick · H ');
     return {
       over: '',
-      press(code) { if (intro > 0) return; if (code === 'KeyJ' || code === 'Space') begin(me, 'punch'); if (code === 'KeyK' || code === 'KeyL') begin(me, 'kick'); },
+      press(code) {
+        const pick = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(code);
+        if (stage === 'mode') { if (LEVELS[code]) { mode = LEVELS[code]; stage = 'pick1'; } return; }
+        if (stage === 'pick1') { if (pick >= 0) { choose(me, FIGHTERS[pick]); if (mode.two) stage = 'pick2'; else { choose(foe, FIGHTERS[(pick + 1 + ((Math.random() * 3) | 0)) % 4]); stage = 'fight'; } } return; }
+        if (stage === 'pick2') { if (pick >= 0) { choose(foe, FIGHTERS[pick]); stage = 'fight'; } return; }
+        if (intro > 0) return;
+        if (code === 'KeyF' || (!mode.two && (code === 'KeyJ' || code === 'Space'))) begin(me, 'punch');
+        if (code === 'KeyG' || (!mode.two && code === 'KeyK')) begin(me, 'kick');
+        if (code === 'KeyH') begin(me, 'special');
+        if (mode.two && code === 'KeyO') begin(foe, 'punch');
+        if (mode.two && code === 'KeyP') begin(foe, 'kick');
+        if (mode.two && code === 'KeyU') begin(foe, 'special');
+      },
       update(dt) {
+        if (stage !== 'fight') return;
         if (intro > 0) { intro -= dt; return; }
         clock -= dt;
         run(me, foe, dt, (held('ArrowRight', 'KeyD') ? 1 : 0) - (held('ArrowLeft', 'KeyA') ? 1 : 0), held('ArrowUp', 'KeyW'), held('ArrowDown', 'KeyS'));
-        // Razor: closes in, hits when he is near enough, sometimes gets his guard up in time, and backs off when hurt.
         const gap = Math.abs(foe.x - me.x), toward = me.x > foe.x ? 1 : -1;
         think -= dt;
-        if (think <= 0) { think = 0.16 + Math.random() * 0.2; foe.plan = gap > 100 ? 'close' : Math.random() < 0.55 ? 'hit' : Math.random() < 0.5 ? 'back' : 'wait'; foe.blocks = me.act && Math.random() < 0.45; if (foe.plan === 'hit') begin(foe, gap > 78 || Math.random() < 0.35 ? 'kick' : 'punch'); }
-        run(foe, me, dt, foe.plan === 'close' ? toward * 0.8 : foe.plan === 'back' ? -toward * 0.7 : 0, false, foe.blocks && !!me.act);
+        if (mode.two) run(foe, me, dt, (held('KeyL') ? 1 : 0) - (held('KeyJ') ? 1 : 0), held('KeyI'), held('KeyK')); // the second player: I, J, K and L
+        else {
+          // The machine's fighter: closes in, hits when near enough, uses its special now and then, and sometimes gets its guard up in time.
+          if (think <= 0) {
+            think = mode.think[0] + Math.random() * mode.think[1];
+            const ranged = foe.kind.special === 'blast' || foe.kind.special === 'stretch', near = 100 * foe.kind.reach;
+            foe.plan = gap > near ? 'close' : Math.random() < mode.hit ? 'hit' : Math.random() < 0.5 ? 'back' : 'wait';
+            foe.blocks = (me.act || balls.some((ball) => ball.to === foe)) && Math.random() < mode.block;
+            if (ranged && gap > 110 && gap < 260 && Math.random() < mode.hit * 0.5) begin(foe, 'special');
+            else if (foe.plan === 'hit') begin(foe, !ranged && Math.random() < 0.3 ? 'special' : gap > 78 || Math.random() < 0.35 ? 'kick' : 'punch');
+          }
+          run(foe, me, dt, foe.plan === 'close' ? toward * mode.pace : foe.plan === 'back' ? -toward * 0.7 : 0, false, !!foe.blocks);
+        }
+        for (let i = balls.length - 1; i >= 0; i--) { // a palm blast on its way
+          const ball = balls[i];
+          ball.x += ball.vx * dt;
+          const struck = Math.abs(ball.x - ball.to.x) < 26 && ball.to.y < 60;
+          if (struck) strike(ball.from, ball.to, 13, 26);
+          if (struck || ball.x < -20 || ball.x > SW + 20) balls.splice(i, 1);
+        }
         if (Math.abs(foe.x - me.x) < 44 && Math.abs(foe.y - me.y) < 60) { const push = (44 - Math.abs(foe.x - me.x)) / 2 * (me.x < foe.x ? 1 : -1); me.x -= push; foe.x += push; } // they cannot stand inside each other
-        if (me.hp <= 0 || foe.hp <= 0 || clock <= 0) this.over = me.hp > foe.hp ? 'YOU WIN!' : me.hp < foe.hp ? 'RAZOR WINS' : 'DRAW';
+        if (me.hp <= 0 || foe.hp <= 0 || clock <= 0) { const mine = me.hp / me.full, theirs = foe.hp / foe.full; this.over = mine > theirs ? (mode.two ? 'PLAYER 1 WINS!' : 'YOU WIN!') : mine < theirs ? (mode.two ? 'PLAYER 2 WINS!' : `${foe.kind.name} WINS`) : 'DRAW'; }
       },
       draw() {
         const sky = ctx.createLinearGradient(0, 0, 0, FLOOR); sky.addColorStop(0, '#1a1440'); sky.addColorStop(1, '#e0703a');
         ctx.fillStyle = sky; ctx.fillRect(0, 0, SW, SH);
         ctx.fillStyle = '#14101e'; for (const [x, w, h] of [[0, 90, 190], [100, 70, 250], [180, 110, 160], [300, 80, 280], [390, 120, 200], [520, 60, 240], [590, 60, 170]]) { ctx.fillRect(x, FLOOR - h, w, h); ctx.fillStyle = '#ffd98a'; for (let wy = FLOOR - h + 14; wy < FLOOR - 30; wy += 26) for (let wx = x + 10; wx < x + w - 12; wx += 22) if ((wx * 7 + wy * 3) % 5 < 2) ctx.fillRect(wx, wy, 8, 12); ctx.fillStyle = '#14101e'; }
         ctx.fillStyle = '#2a2d36'; ctx.fillRect(0, FLOOR, SW, SH - FLOOR); ctx.fillStyle = '#f2c21e'; for (let x = 20; x < SW; x += 90) ctx.fillRect(x, FLOOR + 40, 46, 5);
+        if (stage === 'mode') {
+          ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(110, 110, SW - 220, 250);
+          text('BREW ST BRAWL', SW / 2, 152, 30, '#ff9a3a');
+          [['1', 'EASY'], ['2', 'MEDIUM'], ['3', 'HARD'], ['4', 'TWO PLAYERS']].forEach(([key, name], i) => { text(key, SW / 2 - 110, 200 + i * 36, 24, '#ffd23a'); text(name, SW / 2 - 70, 200 + i * 36, 22, '#fff', 'left'); });
+          text('press a number', SW / 2, 345, 14, 'rgba(255,255,255,0.7)');
+          return;
+        }
+        if (stage !== 'fight') { // choosing a fighter: who they are, what they can do, and what is wrong with them
+          const second = stage === 'pick2';
+          ctx.fillStyle = 'rgba(0,0,0,0.82)'; ctx.fillRect(0, 0, SW, SH);
+          text(mode.two ? `PLAYER ${second ? 2 : 1}: CHOOSE YOUR FIGHTER` : 'CHOOSE YOUR FIGHTER', SW / 2, 34, 24, '#ff9a3a');
+          FIGHTERS.forEach((kind, i) => {
+            const top = 52 + i * 92;
+            ctx.fillStyle = 'rgba(255,255,255,0.07)'; ctx.fillRect(14, top, SW - 28, 84);
+            figure({ kind, facing: 1, y: 0, x: 0, act: '', t: 0, stun: 0, guard: false }, 62, top + 80, 0.5);
+            text(String(i + 1), 112, top + 30, 28, '#ffd23a', 'left');
+            text(kind.name, 140, top + 28, 22, kind.colour, 'left');
+            text(`special: ${kind.move}  (press ${second ? 'U' : 'H'})`, 300, top + 27, 13, '#9fe8ff', 'left');
+            text(`POWER  ${kind.power}`, 112, top + 50, 12, '#b8f0c8', 'left');
+            text(`WEAK   ${kind.weak}`, 112, top + 70, 12, '#ffb0a0', 'left');
+          });
+          text(`${keysFor(second)}special`, SW / 2, SH - 34, 13);
+          text('press 1, 2, 3 or 4', SW / 2, SH - 14, 13, 'rgba(255,255,255,0.7)');
+          return;
+        }
         figure(foe); figure(me);
-        for (const [who, x, name, align] of [[me, 20, 'YOU', 'left'], [foe, SW - 260, 'RAZOR', 'right']]) {
+        for (const ball of balls) { const glow = ctx.createRadialGradient(ball.x, FLOOR - ball.y, 2, ball.x, FLOOR - ball.y, 20); glow.addColorStop(0, '#ffffff'); glow.addColorStop(0.4, '#7fd4ff'); glow.addColorStop(1, 'rgba(60,140,255,0)'); ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(ball.x, FLOOR - ball.y, 20, 0, 7); ctx.fill(); }
+        for (const [who, x, name, align] of [[me, 20, mode.two ? `P1 ${me.kind.name}` : `YOU · ${me.kind.name}`, 'left'], [foe, SW - 260, mode.two ? `P2 ${foe.kind.name}` : `${foe.kind.name} · ${mode.name}`, 'right']]) {
+          const part = who.hp / who.full * 240;
           ctx.fillStyle = '#14161c'; ctx.fillRect(x - 3, 17, 246, 22); ctx.fillStyle = '#7a1f1a'; ctx.fillRect(x, 20, 240, 16);
-          ctx.fillStyle = who.hp > 30 ? '#3fd07a' : '#ffb01a'; ctx.fillRect(align === 'left' ? x : x + 240 - who.hp * 2.4, 20, who.hp * 2.4, 16);
-          text(name, align === 'left' ? x : x + 240, 58, 16, '#fff', align);
+          ctx.fillStyle = who.hp / who.full > 0.3 ? '#3fd07a' : '#ffb01a'; ctx.fillRect(align === 'left' ? x : x + 240 - part, 20, part, 16);
+          text(name, align === 'left' ? x : x + 240, 58, 15, '#fff', align);
+          text(who.wait > 0 ? 'special charging' : `${who.kind.move} ready`, align === 'left' ? x : x + 240, 74, 11, who.wait > 0 ? 'rgba(255,255,255,0.45)' : '#9fe8ff', align);
         }
         text(String(Math.max(0, Math.ceil(clock))), SW / 2, 40, 30, '#ffd23a');
-        text('A/D move · W jump · S block · J punch · K kick', SW / 2, SH - 26, 14);
+        // The caption: each player's buttons, and what their special does.
+        ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, SH - 62, SW, 48);
+        text(`${mode.two ? 'P1  ' : ''}${keysFor(false)}${me.kind.move}`, SW / 2, SH - 46, 12);
+        if (mode.two) text(`P2  ${keysFor(true)}${foe.kind.move}`, SW / 2, SH - 32, 12);
+        else text(`${me.kind.power}. Weak: ${me.kind.weak.toLowerCase()}`.slice(0, 88), SW / 2, SH - 32, 11, '#b8f0c8');
         if (intro > 0) text('FIGHT!', SW / 2, 220, 56, '#ffd23a');
       },
     };
