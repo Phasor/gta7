@@ -11,6 +11,7 @@ import { label } from './store.js';
 import { buildCar } from './cars.js';
 import { otherIslands } from './airport.js';
 import { buildShelf } from './goods.js';
+import { windowPane, weathered } from './panes.js';
 
 const CX = 2950, CZ = -820, SX = 420, SZ = 714, KEY = 0.68; // its middle, how far it runs east-west and north-south, and the height of its flat ground
 // The shoreline, going round: the north coast from the western tip to the eastern, then back along the south.
@@ -185,7 +186,7 @@ export function createCuba(scene, renderer) {
   // A town house: two or three floors, an arcade of columns at street level, tall shuttered windows with
   // little balconies, and a white cornice round a flat roof. face: +1 if it looks south onto the street, -1 if north.
   const casa = (x, z, w, d, h, colour, face) => {
-    const paint = plain(colour, 0.9), front = z + face * d / 2;
+    const paint = new THREE.MeshStandardMaterial({ color: colour, roughness: 0.9, map: weathered() }), front = z + face * d / 2; // old paint, sun-faded and rain-streaked
     put(paint, w, h, d, x, h / 2, z);
     put(white, w + 0.5, 0.35, d + 0.5, x, h + 0.17, z);                        // cornice
     put(white, w + 0.2, 0.25, 2.4, x, 3.2, front + face * 1.2);                // the arcade's roof, over the pavement
@@ -193,7 +194,7 @@ export function createCuba(scene, renderer) {
     put(plain(0x4a3220, 0.8), 1.3, 2.5, 0.1, x, 1.25, front + face * 0.06);    // the door
     for (let floor = 0; floor * 3.1 + 6.4 <= h + 0.3; floor++) for (const side of [-1, 1]) {
       const wx = x + side * w * 0.26, wy = 4.9 + floor * 3.1;
-      put(dark, 1.1, 1.9, 0.1, wx, wy, front + face * 0.06);
+      put(windowPane(), 1.1, 1.9, 0.1, wx, wy, front + face * 0.06);
       for (const half of [-1, 1]) put(plain(PASTEL[(floor + 4) % 9], 0.8), 0.42, 1.9, 0.07, wx + half * 0.8, wy, front + face * 0.1); // shutters, folded back
       put(white, 1.9, 0.08, 0.7, wx, wy - 1.0, front + face * 0.35);           // balcony
       put(steel, 1.9, 0.5, 0.04, wx, wy - 0.7, front + face * 0.68);
@@ -208,7 +209,7 @@ export function createCuba(scene, renderer) {
   // with shelves of goods down both sides and a counter at the back with somebody behind it.
   const people = [], tills = [];
   const tienda = (x, z, h, colour, face, name, small, key, keeper, woman, goodsColours) => {
-    const w = 11.5, d = 9, H = 3.3, doorW = 1.7, paint = plain(colour, 0.9);
+    const w = 11.5, d = 9, H = 3.3, doorW = 1.7, paint = new THREE.MeshStandardMaterial({ color: colour, roughness: 0.9, map: weathered() });
     const wall = (cx, cz, ww, dd, tall = H, lift = 0) => { put(paint, ww, tall, dd, cx, lift + tall / 2, cz); if (!lift) solid(cx, cz, ww, dd, H + 1); };
     const front = z + face * (d / 2 - 0.1), back = z - face * (d / 2 - 0.1), side = (w - doorW) / 2;
     wall(x, back, w, 0.2);
@@ -222,10 +223,10 @@ export function createCuba(scene, renderer) {
     put(white, w + 0.2, 0.25, 2.4, x, 3.42, front + face * 1.3);                                 // the arcade
     for (let column = 0; column < 5; column++) put(white, 0.34, 3.3, 0.34, x - w / 2 + 0.3 + column * (w - 0.6) / 4, 1.65, front + face * 2.3);
     put(sign(name, small, '#0a2a8a', '#ffffff', 1024, 200), 7.5, 1.1, 0.1, x, 4.1, front + face * 2.45);
-    for (const end of [-1, 1]) { put(white, 2.3, 1.6, 0.06, x + end * 3.3, 1.7, front + face * 0.12); put(dark, 2.0, 1.3, 0.08, x + end * 3.3, 1.7, front + face * 0.13); } // shop windows
+    for (const end of [-1, 1]) { put(white, 2.3, 1.6, 0.06, x + end * 3.3, 1.7, front + face * 0.12); put(windowPane(), 2.0, 1.3, 0.08, x + end * 3.3, 1.7, front + face * 0.13); } // shop windows
     for (let floor = 0; floor * 3.1 + 6.6 <= h + 0.3; floor++) for (const end of [-1, 1]) {
       const wx = x + end * w * 0.26, wy = 5.3 + floor * 3.1;
-      put(dark, 1.1, 1.9, 0.1, wx, wy, front + face * 0.06);
+      put(windowPane(), 1.1, 1.9, 0.1, wx, wy, front + face * 0.06);
       for (const half of [-1, 1]) put(plain(PASTEL[(floor + 2) % 9], 0.8), 0.42, 1.9, 0.07, wx + half * 0.8, wy, front + face * 0.1);
       put(white, 1.9, 0.08, 0.7, wx, wy - 1.0, front + face * 0.35);
       put(steel, 1.9, 0.5, 0.04, wx, wy - 0.7, front + face * 0.68);

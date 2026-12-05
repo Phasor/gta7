@@ -227,4 +227,50 @@ export function updateSound(dt, state) {
     osc.start(t);
     osc.stop(t + 2 * WAIL + 0.05);
   } else if (!state.wanted) siren = false;
+  try { ambience(dt, state); } catch { /* never let a sound break the game */ }
+}
+
+// --- The sound of the place itself ---------------------------------------------------
+// Always there underneath everything else, and never the same from one street to the next: the low rumble of a
+// city and the wash of its traffic, surf breaking on a beach, wind in the palms, the murmur of people close by,
+// and the shimmer of insects out in the country at night. Indoors it all comes through the walls, muffled.
+// Now and then something far off: a car horn, a dog, a gull.
+let amb = null, farTimer = 5;
+function ambience(dt, state) {
+  if (!amb) {
+    const out = ctx.createGain(), muffle = ctx.createBiquadFilter();
+    muffle.type = 'lowpass'; muffle.frequency.value = 18000;
+    out.gain.value = 0;
+    out.connect(muffle).connect(master);
+    const layer = (type, freq, q) => {
+      const hiss = ctx.createBufferSource(), shape = ctx.createBiquadFilter(), level = ctx.createGain();
+      hiss.buffer = noiseBuffer; hiss.loop = true; hiss.playbackRate.value = 0.7 + Math.random() * 0.5;   // (each at its own speed, so they never line up)
+      shape.type = type; shape.frequency.value = freq; shape.Q.value = q;
+      level.gain.value = 0;
+      hiss.connect(shape).connect(level).connect(out);
+      hiss.start();
+      return level.gain;
+    };
+    amb = { out, muffle, rumble: layer('lowpass', 130, 0.7), traffic: layer('bandpass', 620, 0.4), surf: layer('lowpass', 950, 0.5), foam: layer('highpass', 3200, 0.5),
+      wind: layer('bandpass', 1500, 0.5), crowd: layer('bandpass', 430, 1.1), insects: layer('bandpass', 5200, 7) };
+  }
+  const t = ctx.currentTime, set = (param, value, ease = 0.5) => param.setTargetAtTime(Math.max(0, value), t, ease);
+  const outdoors = state.indoors ? 0 : 1, city = state.city || 0, coast = state.coast || 0, quiet = state.night ? 0.55 : 1;
+  set(amb.out.gain, state.underwater ? 0.02 : state.indoors ? 0.14 : state.inCar ? 0.26 : 0.45); // (kept low: it should be noticed only if it stopped)
+  set(amb.muffle.frequency, state.underwater ? 300 : state.indoors ? 700 : state.inCar ? 2600 : 18000);
+  set(amb.rumble, city * 0.85 * quiet);
+  set(amb.traffic, city * quiet * (0.075 + 0.03 * Math.sin(t * 0.23) + 0.02 * Math.sin(t * 0.61)));
+  const wave = (0.5 + 0.5 * Math.sin(t * 0.75 + Math.sin(t * 0.21))) ** 2;                                // each wave swells, breaks and drains away
+  set(amb.surf, coast * coast * (0.06 + 0.2 * wave), 0.25);
+  set(amb.foam, coast * coast * 0.03 * wave ** 3, 0.25);
+  set(amb.wind, (0.02 + 0.13 * Math.min(1, state.breeze || 0)) * (0.65 + 0.35 * Math.sin(t * 0.37) * Math.sin(t * 0.13 + 1)));
+  set(amb.crowd, (state.crowd || 0) * 0.17 * (0.8 + 0.2 * Math.sin(t * 2.3) * Math.sin(t * 0.9)), 0.3);
+  set(amb.insects, state.night && city < 0.5 ? 0.03 * (0.7 + 0.3 * Math.sin(t * 19)) : 0);
+  if ((farTimer -= dt) <= 0 && outdoors && !state.underwater) {
+    farTimer = 6 + Math.random() * 13;
+    const pick = Math.random();
+    if (coast > 0.4 && !state.night && pick < 0.5) { for (let cry = 0; cry < 3; cry++) tone(1500 + Math.random() * 300, 0.22, { to: 950, volume: 0.012, delay: cry * 0.3, attack: 0.03 }); }       // gulls
+    else if (city > 0.5 && pick < 0.6) { tone(392, 0.45, { type: 'square', volume: 0.005 }); tone(494, 0.45, { type: 'square', volume: 0.004 }); }                                              // a horn, streets away
+    else if (city > 0.2) { for (let bark = 0; bark < 2 + ((Math.random() * 2) | 0); bark++) noise(0.09, { filter: 'bandpass', freq: 650, q: 2, volume: 0.012, delay: bark * 0.28 }); }          // a dog somewhere
+  }
 }

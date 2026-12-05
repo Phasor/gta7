@@ -35,7 +35,10 @@ import { createAirport, updateAirport, updatePlane, resetPlane, onJamaica } from
 import { createCuba } from './cuba.js';
 import { createPrison, updatePrison, PRISON_PLAN } from './prison.js';
 import { createArcade, createArcadeGames } from './arcade.js';
+import { createSkatePark, buildBoard } from './skate.js';
+import { createClothesShop, OUTFITS, ACCESSORIES, dyeSuit, makeAccessory } from './clothes.js';
 import { buildSolids, pushOutSolids, pushOutPerson, pushOutCar, showSolids, solids } from './solid.js';
+import { planBatches, buildBatches, watchBatches, batchCount, makePlaces, updatePlaces, placesAwake } from './batch.js';
 import { createFootball, updateFootball } from './football.js';
 import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
@@ -51,7 +54,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: false }); // the composer 
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap; // (this kind lets the edge of a shadow be blurred: see sun.shadow.radius)
 document.body.appendChild(renderer.domElement);
 
 // --- Scene ------------------------------------------------------------------
@@ -70,6 +73,7 @@ const SUN_OFFSET = new THREE.Vector3(-26, 38, 30); // afternoon sun behind the s
 const sun = new THREE.DirectionalLight(PALETTE.sunLight, 3.0);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.radius = 3.2; // soft-edged shadows, as they are on a hazy day by the sea
 sun.shadow.camera.left = -30;
 sun.shadow.camera.right = 30;
 sun.shadow.camera.top = 30;
@@ -188,7 +192,7 @@ let bank = saved.bank ?? 0;       // what he has paid in at a cash machine: that
 const owned = new Set(saved.owned || []);
 if (new URLSearchParams(location.search).has('gun')) owned.add('pistol'); // test views start armed
 owned.add('camo'); // his own special rifle: nobody sells it and nobody else has one. Press 7 to carry it.
-const persist = () => { try { localStorage.setItem('gta7-save', JSON.stringify({ money, bank, jmoney, owned: [...owned], weapon: gun.kind, bag, stats, clock: hourNow, day, arrests, compDay, job, hair: hairKey, friends, ill, runs: runsDone, training })); } catch { /* no storage */ } };
+const persist = () => { try { localStorage.setItem('gta7-save', JSON.stringify({ money, bank, jmoney, owned: [...owned], weapon: gun.kind, bag, stats, clock: hourNow, day, arrests, compDay, job, hair: hairKey, wear: wardrobe, friends, ill, runs: runsDone, training })); } catch { /* no storage */ } };
 
 const overlay = (css) => { const el = document.createElement('div'); el.style.cssText = `position:fixed;pointer-events:none;font-family:system-ui,sans-serif;${css}`; document.body.appendChild(el); return el; };
 const moneyEl = overlay('right:18px;top:14px;font-weight:bold;font-size:24px;color:#d8f0c0;background:rgba(30,45,25,0.7);padding:6px 14px;border-radius:8px');
@@ -2423,6 +2427,7 @@ function updateRoads(dt) {
 }
 function roadPrompts() {
   if (trip?.ferry) { usePrompt.textContent = 'On the ferry to Miami. Enjoy the crossing.'; usePrompt.style.display = 'block'; return; }
+  if (atThreads() && !wearOpen && !chatOpen) { usePrompt.textContent = 'Press E to look at the clothes and accessories'; usePrompt.style.display = 'block'; return; }
   if (arcadeSpot() >= 0 && !arcadeGames.playing && !chatOpen) { usePrompt.textContent = `Press E to play ${arcadeHall.cabinets[arcadeSpot()].name}  ·  G$ ${ARCADE_PRICE}`; usePrompt.style.display = 'block'; return; }
   if (ferryDesk() && !chatOpen) { usePrompt.textContent = `Press E to take the ferry to Miami  ·  G$ ${FERRY_FARE}`; usePrompt.style.display = 'block'; return; }
   if (trip) { usePrompt.textContent = trip.tour ? 'Sightseeing over Miami. Sit back and look out of the window.' : `Flying to ${trip.to.name}. Sit back.`; usePrompt.style.display = 'block'; return; }
@@ -2461,7 +2466,7 @@ airport.tills.push(...cuba.tills);
 // --- Nothing can be walked through ------------------------------------------------------------------
 // Once everything has been built, whatever is drawn and stands in the way is made solid (see solid.js). Each frame
 // the player is then slid out of those things, out of other people, and out of cars.
-let solidReady = false;
+let solidReady = false, weldAt = 0, weldPlan = 0, weldDone = false, weldTold = 0, moversKept = null;
 function keepSolid() {
   if (!player.bones || boarding || trip || downed) return;
   const here = player.group.position;
@@ -2469,8 +2474,13 @@ function keepSolid() {
     solidReady = true;
     const movers = new Set([player.group, cabCar.group, ambulance, streetCar, pursuit.car, airport.shuttle.group, airport.ferry.group, ...vehicles.map((one) => one.group), ...traffic.map((one) => one.group), ...islandTraffic.map((one) => one.group)]);
     const count = buildSolids(scene, movers);
+    moversKept = movers;
+    if (testView.get('batch') !== 'off') { weldPlan = planBatches(scene, movers); weldAt = performance.now() + 4000; } // (welded a few seconds from now: see below)
     if (testView.has('solids')) { console.log(`TEST solids: ${count}`); if (testView.get('solids') === 'show') showSolids(scene); }
   }
+  // Fewer pieces to draw (see batch.js): four seconds after everything is built, whatever has not moved is welded.
+  if (weldAt && performance.now() > weldAt) { weldAt = 0; const welded = buildBatches(scene); if (testView.has('batch')) console.log(`TEST batch: ${weldPlan} looked at, ${welded} welded into ${batchCount()}; drawing ${renderer.info.render.calls} calls before`); weldDone = true; if (testView.get('places') !== 'off') { const put = makePlaces(scene, moversKept); if (testView.has('batch')) console.log(`TEST places: ${put} things gathered`); } }
+  if (weldDone) { watchBatches(scene, here); if (testView.has('batch') && (weldTold = (weldTold || 0) + 1) === 90) console.log(`TEST batch: now ${batchCount()} welds, ${renderer.info.render.calls} draw calls, ${renderer.info.render.triangles} triangles`); }
   pushOutSolids(here, 0.35);
   if (jailed <= 0 || lockUp === prison) {
     const held = npcs.grip?.victim;
@@ -2485,6 +2495,75 @@ function keepSolid() {
   }
   for (const car of traffic) if (car.group.visible) pushOutCar(here, car.group.position, car.group.rotation.y, 0.93, 2.3, 0.25);
   for (const car of islandTraffic) if (car.group.visible) pushOutCar(here, car.group.position, car.group.rotation.y, car.bike ? 0.3 : 0.93, car.bike ? 0.9 : 2.3, 0.25);
+}
+// --- Threads: clothes and accessories -------------------------------------------------------------------
+// The shop on Brew St, between the barber and the police station. An outfit dyes the suit he stands up in; an
+// accessory is put on (and can be taken off again, and put back, for nothing once it is his). Both are remembered.
+const clothesShop = createClothesShop(scene, 643.5, -50.9);
+const wardrobe = Object.assign({ outfit: 'own', outfits: ['own'], owned: [], on: [] }, saved.wear);
+const worn = {}; // the accessories he has on: key -> the thing itself
+let wearOpen = false, wearPage = 0, wearReady = false, wearNote = '';
+const atThreads = () => !driving && !boating && !trip && jailed <= 0 && near(clothesShop.counter.x, clothesShop.counter.z, 1.7) && player.group.position.y < 2;
+function applyWardrobe() {
+  dyeSuit(player.group, OUTFITS.find((one) => one.key === wardrobe.outfit));
+  for (const item of ACCESSORIES) {
+    const want = wardrobe.on.includes(item.key);
+    if (want && !worn[item.key]) {
+      const made = makeAccessory(item.key), bone = made && player.group.getObjectByName(made.bone);
+      if (!bone) continue;
+      bone.add(made.thing);
+      made.thing.traverse((piece) => piece.layers.enable(1)); // (so that it shows in reflections)
+      worn[item.key] = made.thing;
+    } else if (!want && worn[item.key]) { worn[item.key].parent?.remove(worn[item.key]); delete worn[item.key]; }
+  }
+}
+function updateWardrobe() {
+  if (!wearReady && player.bones) {
+    wearReady = true;
+    if (testView.has('wear')) { const [suit, ...extras] = testView.get('wear').split(','); wardrobe.outfit = suit || 'own'; wardrobe.on = extras; console.log('TEST wear meshes: ' + (() => { const names = []; player.group.traverse((part) => { if (part.isMesh) names.push(part.name); }); return names.join(' '); })()); }
+    applyWardrobe();
+  }
+  if (wearOpen && !atThreads()) setWear(false);
+}
+function drawWear() {
+  const clothes = wearPage === 0, list = clothes ? OUTFITS : ACCESSORIES;
+  const rows = list.map((item, i) => {
+    const mine = clothes ? wardrobe.outfits.includes(item.key) : wardrobe.owned.includes(item.key), on = clothes ? wardrobe.outfit === item.key : wardrobe.on.includes(item.key);
+    return `<div style="display:flex;gap:12px;padding:5px 0;border-top:1px solid rgba(243,230,192,0.2)"><b style="width:22px">${i + 1}</b><span style="flex:1"><b>${item.name}</b> <small>· ${item.blurb}</small></span>
+      <b>${on ? 'WEARING' : mine ? (clothes ? 'yours' : 'yours · off') : `G$ ${item.price}`}</b></div>`;
+  }).join('');
+  shopEl.innerHTML = `<div style="font-size:22px;font-weight:bold;margin-bottom:2px">Threads</div>
+    <div>"Let me look at you..." &nbsp;·&nbsp; You have <b>G$ ${money.toLocaleString('en-US')}</b></div>
+    <div style="margin:8px 0 2px"><b style="color:${clothes ? '#ffe27a' : 'rgba(243,233,210,0.5)'}">◀ CLOTHES</b> &nbsp;·&nbsp; <b style="color:${clothes ? 'rgba(243,233,210,0.5)' : '#ffe27a'}">ACCESSORIES ▶</b></div>${rows}
+    <div style="min-height:20px;margin-top:8px;font-weight:bold;color:#ffe9a0">${wearNote}</div>
+    <div style="margin-top:4px;opacity:0.85">Press a number to buy and put on &nbsp;·&nbsp; ← → for ${clothes ? 'accessories' : 'clothes'} &nbsp;·&nbsp; E to leave<br><small>${clothes ? 'What you have bought is yours: change back any time for nothing.' : 'Press the number again to take something off.'}</small></div>`;
+}
+function setWear(open) {
+  wearOpen = open;
+  shopEl.style.display = open ? 'block' : 'none';
+  if (open) { wearNote = ''; drawWear(); }
+}
+function wearKey(code) {
+  if (code === 'ArrowRight' || code === 'ArrowLeft') { wearPage = 1 - wearPage; wearNote = ''; sfx('click'); return drawWear(); }
+  const clothes = wearPage === 0, item = (clothes ? OUTFITS : ACCESSORIES)[['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9'].indexOf(code)];
+  if (!item) return;
+  const mine = clothes ? wardrobe.outfits.includes(item.key) : wardrobe.owned.includes(item.key);
+  if (!mine) {
+    if (money < item.price) { sfx('error'); wearNote = `That is G$ ${item.price}, darling, and you have G$ ${money}.`; return drawWear(); }
+    money -= item.price;
+    showMoney();
+    sfx('buy');
+    (clothes ? wardrobe.outfits : wardrobe.owned).push(item.key);
+  } else sfx('click');
+  if (clothes) { wardrobe.outfit = item.key; wearNote = item.key === 'own' ? 'Back in your own suit.' : `The ${item.name.toLowerCase()}. It suits you.`; }
+  else if (wardrobe.on.includes(item.key)) { wardrobe.on = wardrobe.on.filter((key) => key !== item.key); wearNote = `${item.name}: off.`; }
+  else { // (only one pair of glasses at a time)
+    if (item.key === 'shades' || item.key === 'movie') wardrobe.on = wardrobe.on.filter((key) => key !== 'shades' && key !== 'movie');
+    wardrobe.on.push(item.key); wearNote = `${item.name}: on.`;
+  }
+  applyWardrobe();
+  persist();
+  drawWear();
 }
 // --- Gator Arcade -------------------------------------------------------------------------------------
 // A small arcade on Brew St, next door to the barber. Three machines, G$ 1 a game. Press E at a machine.
@@ -4379,14 +4458,36 @@ const addScooters = () => [[668, -10.2, 0x3fe0d8], [751, 1.3, 0xff8a1e], [562, -
 function updateScooters() {
   // He is seen standing on whichever one he is riding.
   for (const one of vehicles) {
-    if (!one.scooter) continue;
+    if (!one.scooter && !one.board) continue;
     const riding = driving && truck === one;
-    if (riding && !one.rider && npcs.makeStander) { one.rider = npcs.makeStander(0x1f2a1a); one.rider.position.set(0, 0.17, -0.08); one.group.add(one.rider); }
+    if (riding && !one.rider && npcs.makeStander) { one.rider = npcs.makeStander(0x1f2a1a); one.rider.position.set(0, one.board ? 0.11 : 0.17, one.board ? 0 : -0.08); if (one.board) one.rider.rotation.y = 1.25; one.group.add(one.rider); } // (on a board he stands side-on)
     if (!riding && one.rider) { one.group.remove(one.rider); one.rider = null; }
     if (riding && one.rider) player.group.visible = false; // (it is the figure on the scooter that is seen, not him as well)
   }
 }
 
+// --- The skate park ---------------------------------------------------------------------------------------------
+// On the plaza by the basketball court. Boards lie about: F steps onto one. W pushes off, A and D carve, Space
+// drags a foot to stop. The half pipe is a real slope: roll in and gravity carries you down and up the far wall,
+// where you hang for a moment and come back; push at the bottom to climb higher.
+const skatePark = createSkatePark(scene, 887, 26);
+const addBoards = () => skatePark.boards.forEach(([x, z, colour], n) => {
+  const board = Object.assign(buildBoard(colour), { name: 'skateboard', heading: n * 1.3, speed: 0, steer: 0, engine: null, topSpeed: 9.5, reach: 1.7, bike: true, board: true, own: true, size: { hw: 0.12, hl: 0.35 } });
+  board.group.position.set(x, skatePark.ground, z);
+  board.group.rotation.y = board.heading;
+  scene.add(board.group);
+  vehicles.push(board);
+});
+function rideSlope(board, dt) {
+  const at = board.group.position, fx = Math.sin(board.heading), fz = Math.cos(board.heading);
+  const ahead = skatePark.height(at.x + fx * 0.4, at.z + fz * 0.4), behind = skatePark.height(at.x - fx * 0.4, at.z - fz * 0.4), here = skatePark.height(at.x, at.z);
+  if (here === -Infinity) { board.group.rotation.x = 0; return; }                                  // on the flat: nothing to do
+  const rise = ((ahead === -Infinity ? here : ahead) - (behind === -Infinity ? here : behind)) / 0.8;
+  board.speed -= 9.8 * rise / Math.hypot(1, rise) * 1.25 * dt;                                     // gravity, along the slope: it slows him going up and speeds him coming down
+  board.speed += Math.sign(board.speed) * Math.min(Math.abs(board.speed), (1.2 + Math.abs(board.speed) * 0.2) * dt); // (wheels on smooth ply roll freer than tyres on a road)
+  at.y = here;                                                                                     // the wheels stay on the wood
+  board.group.rotation.x = -Math.atan(rise);
+}
 // --- Emergency calls ------------------------------------------------------------------------------------
 // A for an ambulance: they ask where you are, you tell them (T, and type it), and a few seconds later one
 // pulls up and takes you to the nearest doctor. C for the police, about whoever is nearest to you: they can
@@ -4650,6 +4751,8 @@ function useKey() {
   if (islandAtm()) return setFx(true);
   if (atAltar()) return pray();
   if (atIrieBar()) return buyRound();
+  if (wearOpen) return setWear(false);
+  if (atThreads()) return setWear(true);
   if (arcadeSpot() >= 0) return playArcade();
   if (ferryDesk()) return boardFerry();
   if (ticketOpen) return setTickets(false);
@@ -4708,6 +4811,7 @@ const homeTruck = Object.assign(createTruck(scene, renderer, truckStart[0], truc
 const vehicles = [homeTruck, ...createCars(scene, renderer), ...airport.planes, ...cuba.cars];
 for (const one of vehicles) one.start = { x: one.group.position.x, y: one.group.position.y, z: one.group.position.z, heading: one.heading ?? one.group.rotation.y }; // where each one lives
 addScooters();
+addBoards();
 // The patrol cars outside both police stations can be taken too.
 for (const station of [policeStation, miamiPD]) for (const { car, block } of station.userData.cars) {
   scene.attach(car); // lift it out of the station so it can drive away
@@ -4948,6 +5052,7 @@ window.addEventListener('keydown', (e) => {
     const martPick = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].indexOf(e.code);
     if (fxOpen) fxKey(e.code);                                              // changing money on the island
     else if (phoneOpen) phoneKey(e.code);                                        // using the phone
+    else if (wearOpen) wearKey(e.code);                                          // choosing what to wear
     else if (ticketOpen) ticketKey(e.code);                                      // choosing where to fly
     else if (barberOpen) barberKey(e.code);                                      // choosing a haircut
     else if (boxOpen) boxKey(e.code);                                            // at the bookie's booth
@@ -5072,15 +5177,100 @@ canvas.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 const lookAt = new THREE.Vector3(), camToLook = new THREE.Vector3();
+// --- Soft shadows on the ground -----------------------------------------------------------------------
+// Under every person and every car there is a soft dark patch, the way there is in real light even when the sun
+// is not casting a sharp shadow. It is what makes them look as if they are standing on the ground.
+const blobs = (() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const ink = canvas.getContext('2d'), fade = ink.createRadialGradient(32, 32, 2, 32, 32, 32);
+  fade.addColorStop(0, 'rgba(0,0,0,0.9)'); fade.addColorStop(0.45, 'rgba(0,0,0,0.5)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
+  ink.fillStyle = fade; ink.fillRect(0, 0, 64, 64);
+  const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }), 200);
+  mesh.frustumCulled = false; mesh.renderOrder = 1; mesh.count = 0;
+  scene.add(mesh);
+  return mesh;
+})();
+const blobAt = new THREE.Matrix4(), blobSpot = new THREE.Vector3(), blobTurn = new THREE.Quaternion(), blobSize = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+function updateBlobs() {
+  const here = player.group.position;
+  let used = 0;
+  const lay = (x, y, z, wide, long, heading = 0) => {
+    if (used >= 200 || Math.abs(x - here.x) > 70 || Math.abs(z - here.z) > 70) return;
+    blobs.setMatrixAt(used++, blobAt.compose(blobSpot.set(x, y + 0.035, z), blobTurn.setFromAxisAngle(UP, heading), blobSize.set(wide, 1, long)));
+  };
+  if (player.group.visible && !driving && !boating && waterDepthAt(here) < 0.3) { const air = Math.max(0, here.y - floorAt(here)); lay(here.x, floorAt(here), here.z, 1 + air * 0.25, 1 + air * 0.25); } // (it spreads and stays on the ground when he jumps)
+  for (const one of npcs) if (one.group.visible && !one.away) lay(one.group.position.x, one.group.position.y, one.group.position.z, one.state === 'dead' ? 1.5 : 0.95, one.state === 'dead' ? 1.5 : 0.95);
+  for (const one of npcs.cashiers || []) if (one.group.visible && !one.spot?.swimmer) lay(one.group.position.x, one.group.position.y, one.group.position.z, 0.95, 0.95);
+  for (const one of npcs.officers || []) if (one.group.visible) lay(one.group.position.x, one.group.position.y, one.group.position.z, 0.95, 0.95);
+  const under = (car, hw, hl) => { if (car.group.visible && car.group.position.y > -5) lay(car.group.position.x, car.group.position.y, car.group.position.z, hw * 2 + 1.0, hl * 2 + 1.1, car.group.rotation.y); };
+  for (const car of vehicles) if (!car.plane) under(car, car.size?.hw || (car.scooter || car.bike ? 0.25 : 0.95), car.size?.hl || (car.scooter || car.bike ? 0.8 : 2.5));
+  for (const car of traffic) under(car, 0.93, 2.3);
+  for (const car of islandTraffic) under(car, car.bike ? 0.25 : 0.93, car.bike ? 0.8 : 2.3);
+  blobs.count = used;
+  blobs.instanceMatrix.needsUpdate = true;
+  blobs.material.opacity = 0.3 + 0.3 * daylight.value;
+}
+// --- A camera that somebody is holding --------------------------------------------------------------------
+// It is never perfectly still. It drifts a little, as a camera in the hand does; it rises and falls with each step and
+// more when running; it dips when he lands; in a car it trembles at speed, and jolts when the car hits something.
+const hand = { at: 0, x: 0, z: 0, pace: 0, stride: 0, kick: 0 };
+const seaProbe = new THREE.Vector3();
+function holdCamera(p) {
+  const now = performance.now() / 1000, dt = Math.min(0.1, Math.max(0.001, now - hand.at));
+  hand.at = now;
+  const moved = Math.hypot(p.x - hand.x, p.z - hand.z);
+  hand.x = p.x; hand.z = p.z;
+  hand.pace += ((moved < 3 ? moved / dt : 0) - hand.pace) * Math.min(1, 6 * dt);
+  const onFoot = !driving && !boating && !trip, steady = 1 - 0.75 * (player.aim || 0); // (taking aim, he holds it still)
+  let rise = 0, aside = 0, roll = 0, pitch = 0, yaw = 0;
+  const drift = (onFoot ? 0.3 : 0.12) * steady;
+  roll += (Math.sin(now * 0.83) + Math.sin(now * 1.31 + 1.7) * 0.6) * 0.0032 * drift;
+  pitch += (Math.sin(now * 0.71 + 0.4) + Math.sin(now * 1.57) * 0.5) * 0.0028 * drift;
+  yaw += (Math.sin(now * 0.53 + 2) + Math.sin(now * 1.13) * 0.5) * 0.0028 * drift;
+  if (onFoot) {
+    const walk = Math.min(1, hand.pace / 1.5), run = THREE.MathUtils.clamp((hand.pace - 2.5) / 3, 0, 1), sway = walk * (0.006 + 0.009 * run) * steady;
+    if (player.onGround) hand.stride += hand.pace * dt * 4.2;
+    rise += Math.sin(hand.stride * 2) * sway - (player.land || 0) * 0.06;
+    aside += Math.sin(hand.stride) * sway * 0.4;
+    roll += Math.sin(hand.stride) * 0.001 * walk * (1 + run) * steady;
+  } else if (driving && !truck.plane && !truck.ferry) {
+    const rattle = Math.min(1, Math.abs(truck.speed) / 30) ** 2;
+    rise += (Math.sin(now * 31) + Math.sin(now * 47 + 1)) * 0.0015 * rattle;
+    roll += Math.sin(now * 23) * 0.0005 * rattle;
+    if ((truck.bump || 0) > 2.5) hand.kick = Math.max(hand.kick, Math.min(1, truck.bump / 14));
+  }
+  hand.kick = Math.max(0, hand.kick - dt * 3);
+  if (hand.kick > 0) { const jolt = hand.kick * hand.kick; rise += Math.sin(now * 55) * 0.03 * jolt; roll += Math.sin(now * 43) * 0.012 * jolt; pitch += 0.02 * jolt; }
+  camera.position.y += rise;
+  camera.position.x += Math.cos(cam.yaw) * aside;
+  camera.position.z -= Math.sin(cam.yaw) * aside;
+  camera.rotateY(yaw); camera.rotateX(pitch); camera.rotateZ(roll);
+}
+// Speed pushes you back in your seat: the faster the car goes, and the harder it is pulling away, the further the
+// camera drops behind it, and the wider it sees. It closes up again as the car slows.
+const carPull = { amount: 0, speed: 0, at: 0 };
+function pullBack() {
+  const now = performance.now() / 1000, dt = Math.min(0.1, Math.max(0.001, now - carPull.at));
+  carPull.at = now;
+  const inCar = driving && !truck.plane && !truck.ferry, pace = inCar ? Math.abs(truck.speed) : 0;
+  const gain = Math.max(0, (pace - carPull.speed) / dt);                       // how hard it is speeding up
+  carPull.speed = pace;
+  const want = inCar ? Math.min(1, pace / 34) ** 1.4 * 0.75 + Math.min(1, gain / 10) * 0.45 * Math.min(1, pace / 6) : 0;
+  carPull.amount += (Math.min(1.1, want) - carPull.amount) * Math.min(1, (want > carPull.amount ? 2.2 : 1.4) * dt);
+  const fov = 60 + 11 * carPull.amount;
+  if (Math.abs(camera.fov - fov) > 0.02) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  return carPull.amount;
+}
 function updateCamera() {
-  const p = player.group.position;
+  const p = player.group.position, pulled = pullBack();
   const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw); // camera right
 
   // Point the camera looks at: the character's upper back, nudged sideways.
   const height = boating ? (boating.fishing ? 3.4 : 1.9) : driving ? (truck.plane || truck.ferry ? 3.2 : 1.9) : cam.height - crouchDrop(player); // camera dips when crouching
   // Aiming pulls the camera in closer and further over the shoulder.
   const shoulder = driving || boating ? 0 : cam.shoulder + 0.2 * player.aim;
-  const distance = boating ? cam.distance * (boating.fishing ? 4.4 : 1.7) : driving ? cam.distance * (truck.plane || truck.ferry ? truck.camFar || 5.2 : 2.1) : cam.distance * (1 - 0.4 * player.aim); // further back to fit the truck in
+  const distance = boating ? cam.distance * (boating.fishing ? 4.4 : 1.7) : driving ? cam.distance * (truck.plane || truck.ferry ? truck.camFar || 5.2 : 2.1 * (1 + 0.32 * pulled)) : cam.distance * (1 - 0.4 * player.aim); // further back to fit the truck in
   lookAt.set(p.x + rx * shoulder, p.y + height, p.z + rz * shoulder);
 
   const flat = Math.cos(cam.pitch) * distance;
@@ -5099,6 +5289,8 @@ function updateCamera() {
   const clear = Math.min(rayToObstacle(lookAt, camToLook, wanted), roomLimit(p, lookAt, camToLook, wanted));
   if (clear < wanted) camera.position.copy(lookAt).addScaledVector(camToLook, Math.max(0.25, clear - 0.2));
   camera.lookAt(lookAt);
+  holdCamera(p);
+  updateBlobs();
 }
 
 // --- Picture: vintage film grade --------------------------------------------
@@ -5127,6 +5319,7 @@ const npcs = createNpcs(scene, MAP_SIZE / 2, testView.has('npc') ? new THREE.Vec
    cuba.barman, ...cuba.people,                                    // the barman on the plaza in Cuba
    ...airport.builders,                            // the two builders in Kingston
    airport.police.officer, ...airport.police.prisoners, // Kingston's desk sergeant and the four prisoners in its cells
+   clothesShop.keeper,                             // Coco, behind the counter at Threads
    prison.cook, prison.guard, ...INMATES,          // the prison's cook, a guard and seven inmates
    ...idlers,                                      // people sitting on benches, on their phones, waiting with shopping
    MIRAGE.barman, ...MIRAGE.people,                // the barman, the dancers and the drinkers in Mirage
@@ -5145,6 +5338,8 @@ const npcs = createNpcs(scene, MAP_SIZE / 2, testView.has('npc') ? new THREE.Vec
    city.casino.cashier],                           // and the cashier in the casino's cage
   [...policeStation.userData.posts, ...miamiPD.userData.posts, ...airport.police.posts, ...cuba.police.posts]);                // and the officer at the police station's front desk                       // and Big Al, behind the gun shop counter
 if (testView.has('npcpace')) npcDebug.pace = Number(testView.get('npcpace')); // hold NPCs in walk (1) or run (2)
+if (testView.has('greet')) npcDebug.greet = true; // everybody he comes near walks over to talk
+if (testView.has('fidget')) npcDebug.fidget = testView.get('fidget'); // everybody does this one, over and over
 let hitFlash = 0; // the crosshair turns red for a moment when a shot hits someone
 
 // Being hit: his head snaps round, the view jolts and the screen edges flash red.
@@ -5393,6 +5588,7 @@ function step(dt) {
         setTimeout(() => resetPlane(wreck), 1400); // a new one is wheeled out
       }
     } else updateTruck(truck, { throttle: testView.has('drive') ? 1 : input.z, steer: -input.x, handbrake: input.jump }, dt, MAP_SIZE / 2);
+    if (driving && truck.board) rideSlope(truck, dt);
     if (driving) player.group.position.copy(truck.group.position); // the rest of the world follows the truck (unless a flight has just let him off)
     if (driving && truck.ferry) { // a ferry passenger stands out on the fore deck
       player.group.visible = true;
@@ -5437,6 +5633,13 @@ function step(dt) {
     updateStrangle(dt, input);
     updateMelee(dt, input);
     updatePlayer(player, input, cam.yaw, dt, MAP_SIZE / 2);
+    if (player.fell > 15 && !downed) { // a long way down: it hurts, and from high enough it kills
+      const harm = Math.round((player.fell - 15) * 5);
+      sfx('land');
+      hurtPlayer(harm);
+      if (harm >= 8) toast(harm >= 40 ? 'You hit the ground very hard.' : 'You land badly. That hurt.');
+    }
+    player.fell = 0;
     keepSolid();
   }
   speedo.style.display = driving || boating ? 'block' : 'none';
@@ -5609,6 +5812,10 @@ function step(dt) {
   updateIllness(dt);
   updateSmuggle();
   notePlace(dt);
+  updatePlaces(scene, player.group.position); // (the mainland, Jamaica and Cuba are each put away while he is far from them)
+  if (testView.has('batch') && Math.floor(gameTime / 4) !== updatePlaces.told) { updatePlaces.told = Math.floor(gameTime / 4); console.log(`TEST places awake: ${placesAwake()} · welds ${batchCount()} · scene ${scene.children.length}`); }
+  if (Math.abs(player.group.position.x - 887) < 160 && Math.abs(player.group.position.z - 26) < 160) skatePark.update(dt, npcs.makeStander);
+  updateWardrobe();
   updatePrisonLife(dt);
   updateRoadSheen(dt);
   updateReactions(dt);
@@ -5640,6 +5847,7 @@ function step(dt) {
     testView.get('dog').split(',').map(Number).forEach((index, n) => {
       const dog = dogs[index];
       dog.show = true;
+      dog.pose = testView.get('dogpose') || '';
       dog.group.position.set(player.group.position.x - 1.05 + n * 1.15, 0, player.group.position.z + 1.0);
       dog.group.rotation.y = Number(testView.get('dogturn') ?? 2.2);
     });
@@ -5716,6 +5924,12 @@ function step(dt) {
     onGround: player.onGround,
     swimming: (player.swim || 0) > 0.5,
     wading: inWater,
+    city: here.x > 2300 ? 0.12 : here.x > 130 && here.x < 945 && Math.abs(here.z + 4) < 150 ? 1 : here.x < 945 ? 0.3 : 0.1, // how built-up it is here
+    coast: boating || trip?.ferry || onSand(here.x, here.z) || (here.x > seaParts.shoreX && waterDepthAt(here) > 0) ? 1 : 0, // the sea is heard on the sand and in the water, and nowhere else
+    crowd: Math.min(1, [...npcs].filter((one) => one.state !== 'dead' && one.group.visible && Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z) < 14).length / 6),
+    breeze: 0.15 + wind.strength.value,
+    inCar: driving && !truck.bike && !truck.shape?.open,
+    underwater: (player.dive || 0) > 0.5,
     indoors: ceilingAt(here) < Infinity,
     hardFloor: ceilingAt(here) < Infinity || (here.z > -9.2 && here.z < 0.2) || here.x > 600, // indoors, on the street, or in the city
     night: isNight(),

@@ -269,13 +269,13 @@ export function createArcadeGames(sfx) {
   function brawl() {
     const FLOOR = 396;
     const FIGHTERS = [
-      { name: 'SPARK', colour: '#f2c21e', belt: '#1c5fd0', hp: 95, pace: 1.12, reach: 0.88, jump: 1, wide: 24, special: 'shock', move: 'STORM SKIN',
+      { name: 'BLANK', colour: '#f2c21e', belt: '#1c5fd0', hp: 95, pace: 1.12, reach: 0.88, jump: 1, wide: 24, special: 'shock', move: 'STORM SKIN',
         power: 'Crackles with electricity: shocks anyone close, over and over', weak: 'Short arms, and he cannot move while he sparks' },
-      { name: 'DRIFTER', colour: '#3a6ea8', belt: '#c0281e', hp: 100, pace: 1, reach: 1, jump: 1, wide: 26, special: 'blast', move: 'PALM BLAST',
+      { name: 'RYE', colour: '#3a6ea8', belt: '#c0281e', hp: 100, pace: 1, reach: 1, jump: 1, wide: 26, special: 'blast', move: 'PALM BLAST',
         power: 'Throws a ball of force right across the street', weak: 'Wide open for a moment after every blast' },
       { name: 'COIL', colour: '#7a4fd0', belt: '#e8e6de', hp: 84, pace: 0.84, reach: 1.28, jump: 1.1, wide: 20, special: 'stretch', move: 'LONG ARM',
         power: 'Stretchy arms and legs: hits from further off than anyone', weak: 'Slow on his feet, and easy to hurt' },
-      { name: 'BIG TUNA', colour: '#2a9a8a', belt: '#14161c', hp: 128, pace: 0.74, reach: 1, jump: 0.62, wide: 40, special: 'slaps', move: 'HUNDRED HANDS',
+      { name: 'YAMA', colour: '#2a9a8a', belt: '#14161c', hp: 128, pace: 0.74, reach: 1, jump: 0.62, wide: 40, special: 'slaps', move: 'HUNDRED HANDS',
         power: 'A blur of slaps, five hits in a row. Takes a lot of punishment', weak: 'Slow, and he barely leaves the ground when he jumps' },
     ];
     const MOVES = {

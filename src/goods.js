@@ -48,3 +48,32 @@ export function buildShelf(scene, x, base, z, length, face, colours, wood) {
   });
   for (const kind of kinds) { meshes[kind].count = used[kind]; meshes[kind].frustumCulled = false; scene.add(meshes[kind]); }
 }
+
+// Stock for shelves that are already built: each entry is a space on a shelf (where it is, how big, what colour),
+// and is filled with real things of about that size: bottles in the tall spaces, tins and packets in the short ones,
+// boxes stood face-out, each kind in runs along the shelf. The shelves run along Z and are looked at from the side.
+// items: [{ px, y (the middle of the space), pz, w, h, d, color }], measured inside `parent`.
+export function stockGoods(parent, items, kindsAllowed = ['bottle', 'tin', 'box', 'packet']) {
+  const kit = make(), lists = { bottle: [], tin: [], box: [], packet: [] };
+  for (const item of items) {
+    const base = item.y - item.h / 2, seed = Math.abs(Math.sin(item.color * 0.0137 + Math.round(base * 10) * 3.1)), deep = item.w > 0.2 ? [-0.075, 0.075] : [0];
+    let kind = kindsAllowed[Math.floor(seed * 97) % kindsAllowed.length];
+    if (kind === 'bottle' && item.h < 0.17) kind = kindsAllowed.includes('tin') ? 'tin' : 'packet';
+    for (const back of deep) {
+      if (deep.length > 1 && back === deep[0] && chance(item.pz * 9, base * 7) < 0.12) continue;                    // (one taken from the front of the row)
+      const x = item.px + back;
+      if (kind === 'bottle') lists.bottle.push([x, base, item.pz, 1, item.h / 0.24 * 0.97, 1, item.color]);
+      else if (kind === 'tin') { const high = item.h > 0.21 ? 2 : 1; for (let n = 0; n < high; n++) lists.tin.push([x, base + n * item.h / high, item.pz, 1.15, item.h / high / 0.11 * 0.96, 1.15, item.color]); }
+      else if (kind === 'box') lists.box.push([x, base, item.pz, Math.min(1.25, item.d * 0.9 / 0.13), item.h / 0.2 * 0.97, 1.6, item.color]);
+      else lists.packet.push([x, base, item.pz, Math.min(1.1, item.d * 0.92 / 0.15), Math.min(1.5, item.h / 0.15 * 0.95), 1.4, item.color]);
+    }
+  }
+  const at = new THREE.Matrix4(), turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2), where = new THREE.Vector3(), size = new THREE.Vector3(), tint = new THREE.Color();
+  for (const [kind, list] of Object.entries(lists)) {
+    if (!list.length) continue;
+    const mesh = new THREE.InstancedMesh(kit[kind][0], kit[kind][1], list.length);
+    list.forEach(([x, y, z, sx, sy, sz, colour], n) => { mesh.setMatrixAt(n, at.compose(where.set(x, y, z), turn, size.set(sx, sy, sz))); mesh.setColorAt(n, tint.set(colour)); });
+    mesh.frustumCulled = false;
+    parent.add(mesh);
+  }
+}

@@ -5,6 +5,7 @@
 // clothing, a mounted deer head and fish, duck decoys). A counter with glass
 // display cases runs along the back. The guns are for looking at, not taking.
 import * as THREE from 'three';
+import { stockGoods } from './goods.js';
 import { addObstacle, addFloor, addInterior } from './world.js';
 import { clearings } from './grass.js';
 import { block, canvasTexture, speckle } from './house.js';
@@ -329,13 +330,7 @@ export function createGunShop(scene, x, z, roadEdgeZ) {
   put(m.camo, 1.6, 0.9, 0.03, 6.82 - 3.4, 2.6, D / 2 - 0.24);                             // camo netting above the window
 
   // All the boxes of ammunition, drawn in one go.
-  const boxes = new THREE.InstancedMesh(new THREE.BoxGeometry(0.26, 0.12, 0.15), new THREE.MeshStandardMaterial({ roughness: 0.6 }), stock.length);
-  const matrix = new THREE.Matrix4(), tint = new THREE.Color();
-  stock.forEach((item, i) => {
-    boxes.setMatrixAt(i, matrix.makeTranslation(item.px, item.y, item.pz));
-    boxes.setColorAt(i, tint.set(item.color));
-  });
-  shop.add(boxes);
+  stockGoods(shop, stock.map((item, n) => ({ ...item, w: 0.26, h: 0.12 + (n * 7 % 4) * 0.03, d: 0.15, y: item.y + (n * 7 % 4) * 0.015 })), ['box', 'packet', 'tin', 'box']); // boxes of cartridges and shells, and tins of gun oil
   scene.add(shop);
 
   // Walls you can't walk or shoot through (the doorway is left open).

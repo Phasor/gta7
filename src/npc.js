@@ -9,11 +9,12 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { turnBoneBy } from './player.js';
-import { pushOut, floorAt, addObstacle, waterDepthAt } from './world.js';
+import { pushOut, floorAt, addObstacle, waterDepthAt, wind } from './world.js';
 import { GANGS, POSTS } from './gangs.js';
 import { sfx } from './sound.js';
 import { FIGHTERS } from './boxing.js';
 import { onJamaica } from './airport.js';
+import { canCross, CROSSINGS } from './traffic.js';
 
 const FOLDER = `${import.meta.env.BASE_URL}models/people/`;
 
@@ -35,8 +36,9 @@ const PEOPLE = Array.from({ length: 36 }, (_, i) => ({
   clothes: CITY_HUES[(i * 2 + (i % 2)) % 5],
   look: Math.floor(i / 2) % 9,
   face: i,
-  height: 0.9 + (i * 7 % 11) * 0.016,
-  build: 0.92 + (i * 5 % 9) * 0.026,
+  height: 0.86 + (i * 7 % 11) * 0.022,                                // from short to tall
+  build: [0.86, 0.92, 0.97, 1.0, 1.04, 1.1, 1.18, 1.27, 0.9][i * 5 % 9], // from slight to broad
+  belly: [1, 1, 1.12, 1, 1.3, 1, 1.2, 1.42, 1][i * 5 % 9],            // and some carry more round the middle than others
   temper: TEMPERS[(i * 5 + Math.floor(i / 6)) % 6],
   stream: true,
   name: NAMES[i],
@@ -206,11 +208,25 @@ function dress(part, person) {
     what[i] = kind;
     if (kind && kind < 5) { sum[kind] += lum; many[kind]++; }
   }
-  const tones = [null, look.shoes, look.bottom, look.hair, look.top].map((hex) => (hex === undefined || hex === null ? null : new THREE.Color(hex))), skin = SKIN[look.skin];
+  const tones = [null, look.shoes, look.bottom, look.hair, look.top].map((hex) => (hex === undefined || hex === null ? null : new THREE.Color(hex))), skin = SKIN[look.skin ?? OTHER_TONES[(person.look * 2 + (person.kind === 'man' ? 1 : 0)) % OTHER_TONES.length]];
+  // Skin is not one flat colour. It is ruddier in some places and sallower in others, a touch warmer where the blood
+  // is near the surface, and it carries the odd freckle and mole.
+  const faceTone = [0, 0, 0, 0]; // the colour of the skin of the face, added up
+  const mottle = (x, y) => Math.sin(x * 0.045 + Math.sin(y * 0.031) * 2.1) * Math.cos(y * 0.052 + Math.sin(x * 0.027) * 1.7);
   for (let i = 0; i < what.length; i++) {
     const kind = what[i];
     if (!kind) continue;
-    if (kind === 5) { if (skin) { d[i * 4] *= skin[0]; d[i * 4 + 1] *= skin[1]; d[i * 4 + 2] *= skin[2]; } continue; }
+    if (kind === 5) {
+      const x = i % w, y = (i / w) | 0, patch = mottle(x, y), fine = ((x * 73856093) ^ (y * 19349663)) & 1023;
+      let r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2];
+      if (skin) { r *= skin[0]; g *= skin[1]; b *= skin[2]; }
+      r *= 1.02 + patch * 0.05; g *= 1 + patch * 0.015; b *= 1 - patch * 0.03;          // ruddy here, sallow there
+      if (fine < 3) { r *= 0.72; g *= 0.62; b *= 0.55; }                                  // a freckle
+      else { const grain = 0.985 + (fine & 31) / 31 * 0.03; r *= grain; g *= grain; b *= grain; } // pores: never perfectly smooth
+      d[i * 4] = Math.min(255, r); d[i * 4 + 1] = Math.min(255, g); d[i * 4 + 2] = Math.min(255, b);
+      if (regions[i] === 3) { faceTone[0] += d[i * 4]; faceTone[1] += d[i * 4 + 1]; faceTone[2] += d[i * 4 + 2]; faceTone[3]++; }
+      continue;
+    }
     const tone = tones[kind];
     if (!tone) continue;
     const lum = (0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]) / 255, mean = sum[kind] / Math.max(1, many[kind]) || 0.3;
@@ -222,6 +238,18 @@ function dress(part, person) {
   Object.assign(map, { flipY: material.map.flipY, colorSpace: material.map.colorSpace, wrapS: material.map.wrapS, wrapT: material.map.wrapT });
   const copy = material.clone();
   copy.map = map;
+  if (faceTone[3]) copy.userData.skin = [faceTone[0] / faceTone[3] / 255, faceTone[1] / faceTone[3] / 255, faceTone[2] / faceTone[3] / 255];
+  if (!material.roughnessMap) { // skin has a soft sheen to it, hair and leather shine, and cloth is dull
+    const sheen = document.createElement('canvas'), sw = w >> 1, sh = h >> 1;
+    sheen.width = sw; sheen.height = sh;
+    const ink = sheen.getContext('2d'), shine = ink.createImageData(sw, sh), s = shine.data, GLOSS = [215, 120, 235, 125, 235, 118]; // by what it is: nothing, shoes, legs, hair, top, skin
+    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) { const n = (y * sw + x) * 4, kind = what[(y * 2) * w + x * 2]; s[n] = 255; s[n + 1] = GLOSS[kind] + (kind === 5 ? ((x * 31 + y * 17) & 15) - 8 : 0); s[n + 2] = 0; s[n + 3] = 255; }
+    ink.putImageData(shine, 0, 0);
+    const rough = new THREE.CanvasTexture(sheen);
+    Object.assign(rough, { flipY: material.map.flipY, wrapS: material.map.wrapS, wrapT: material.map.wrapT, colorSpace: THREE.NoColorSpace });
+    copy.roughnessMap = rough;
+    copy.roughness = 1;
+  }
   dressed.set(key, copy);
   return copy;
 }
@@ -232,6 +260,16 @@ function addFace(model, person) {
   const flat = (color, roughness = 0.6, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, ...extra });
   const wear = (geometry, material, x, y, z) => { const mesh = new THREE.Mesh(geometry, material); mesh.position.set(x, y, z); head.add(mesh); return mesh; };
   const hairTone = LOOKS[person.kind][person.look].hair;
+  // Hair long enough to move: worn loose to the shoulders. Each lock hangs from a pivot of its own,
+  // so it can swing as they walk and lift in the wind.
+  {
+    const locks = [], strand = flat(hairTone, 0.85);
+    const lock = (parent, x, y, z, length, thick, wide = thick) => { const pivot = new THREE.Group(); pivot.position.set(x, y, z); const hank = new THREE.Mesh(new THREE.CylinderGeometry(thick, thick * 0.72, length, 7), strand); hank.scale.z = wide / thick; hank.position.y = -length / 2; hank.castShadow = true; pivot.add(hank); parent.add(pivot); locks.push({ pivot, lean: 0, gain: 1, phase: x * 40 + locks.length }); return pivot; };
+    if (person.kind === 'woman' && i % 3 === 1) {   // loose, to the shoulders: a curtain of locks round the back of the head
+      for (let n = 0; n < 15; n++) { const round = (n - 7) / 7 * 1.8; lock(head, Math.sin(round) * 0.1, 0.115, -Math.cos(round) * 0.094, 0.19 + (n % 3) * 0.02, 0.024, 0.007).rotation.y = -round; locks[locks.length - 1].lean = 0.06; }
+    }
+    if (locks.length) model.userData.hair = locks;
+  }
   if (i % 5 === 1) { // sunglasses
     const dark = flat(0x0c0d10, 0.15, { metalness: 0.6 });
     for (const side of [-1, 1]) { wear(new THREE.BoxGeometry(0.052, 0.034, 0.012), dark, side * 0.034, 0.088, 0.112); wear(new THREE.BoxGeometry(0.008, 0.008, 0.11), dark, side * 0.068, 0.092, 0.06); }
@@ -256,7 +294,8 @@ function addFace(model, person) {
   }
 }
 // A copy of a material with the skin made darker: 'dark' or 'tan'. Clothes are left as they are.
-const SKIN = { dark: [0.4, 0.36, 0.34], tan: [0.72, 0.64, 0.56] };
+const SKIN = { dark: [0.4, 0.36, 0.34], tan: [0.72, 0.64, 0.56], deep: [0.3, 0.26, 0.25], brown: [0.56, 0.48, 0.43], olive: [0.88, 0.8, 0.68], pale: [1.04, 1.0, 0.98] };
+const OTHER_TONES = [null, 'olive', 'pale', 'brown', null, 'deep']; // for the looks that do not say
 function reskin(material, tone) {
   const image = material.map?.image;
   if (!image || !SKIN[tone]) return material;
@@ -291,6 +330,7 @@ function setSkin(npc, island) {
     part.userData.mainland ??= part.material;
     part.material = island ? reskin(part.userData.mainland, npc.tone) : part.userData.mainland;
   });
+  if (npc.face) npc.face.lidPaint.color.copy(npc.face.lidTone).multiply(island && SKIN[npc.tone] ? faceTint.setRGB(...SKIN[npc.tone]) : faceTint.setRGB(1, 1, 1));
 }
 
 async function loadKind(loader, kind) {
@@ -305,7 +345,7 @@ async function loadKind(loader, kind) {
   });
   return {
     scene: body.scene,
-    clips: [onTheSpot(idle.animations[0], 'Idle'), onTheSpot(walk.animations[0], 'Walk'), onTheSpot(run.animations[0], 'Run')],
+    clips: [onTheSpot(idle.animations[0], 'Idle'), onTheSpot(walk.animations[0], 'Walk'), onTheSpot(run.animations[0], 'Run')].map((clip) => { clip.tracks = clip.tracks.filter((track) => !track.name.endsWith('.scale')); return clip; }), // (nobody's shape is changed by the way they walk)
   };
 }
 
@@ -449,6 +489,13 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
         bottle.position.set(0, 0.1, 0.05);
         model.getObjectByName('RightHand')?.add(bottle);
       }
+      // Their own build. (Only for those who simply stand: anybody sitting, dancing, running, or holding a bottle, a bag
+      // or a phone stays the size that their chair or their grip was worked out for.)
+      const stander = !['sits', 'dancer', 'drinker', 'phone', 'bag', 'runner', 'swimmer', 'footballer', 'lifeguard'].some((flag) => cashierSpot[flag]);
+      const quirk = (n) => { const v = Math.sin(cashierSpot.x * 12.9898 + cashierSpot.z * 78.233 + n * 37.7) * 43758.5453; return v - Math.floor(v); };
+      if (stander) shapeBody(model, 0.95 + quirk(1) * 0.1, 0.94 + quirk(2) * 0.2, quirk(3) > 0.62 ? 1.1 + quirk(4) * 0.24 : 1);
+      model.traverse((part) => { if (part.isMesh) part.material = sheen(part.material); });
+      const face = makeFaceLife(model, SKIN[cashierSpot.skin]);
       const group = new THREE.Group();
       group.position.set(cashierSpot.x, cashierSpot.y ?? 0, cashierSpot.z); // (y: for people who stand upstairs)
       group.position.y = floorAt(group.position);
@@ -463,7 +510,8 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       npcs.cashiers.push({ runAction, idleAction: mixer.clipAction(base.clips[0]), name: cashierSpot.name, group, model, mixer, bones, clean: bones.map((bone) => bone.quaternion.clone()), look: 0,
         cashier: true, spot: cashierSpot, home: group.position.clone(), facing: cashierSpot.facing, handsUp: 0, choke: 0, chokeTime: 0, dead: 0, fall: 0,
         meek: !cashierSpot.uniform && !cashierSpot.prisoner && !cashierSpot.special, // shop staff put their hands up at the sight of a gun
-        cb: { neck: bones[0], head: bones[1], armL: bones[2], armR: bones[3], foreL: bones[4], foreR: bones[5], spine: bones[6] } });
+        cb: { neck: bones[0], head: bones[1], armL: bones[2], armR: bones[3], foreL: bones[4], foreR: bones[5], spine: bones[6] },
+        face, stander, parts: { neck: bones[0], head: bones[1], armL: bones[2], armR: bones[3], foreL: bones[4], foreR: bones[5], chest: bones[6] } });
       if (!cashierSpot.swimmer && !cashierSpot.runner && !cashierSpot.inmate) addObstacle(cashierSpot.x - 0.3, cashierSpot.x + 0.3, cashierSpot.z - 0.3, cashierSpot.z + 0.3, group.position.y + 2.1, cashierSpot.y ? group.position.y - 0.3 : undefined);
     }
 
@@ -471,6 +519,8 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
     for (const post of officerPosts || []) {
       const model = cloneSkinned(man.scene);
       addUniform(model);
+      { const quirk = (n) => { const v = Math.sin(post.x * 12.9898 + post.z * 78.233 + n * 37.7) * 43758.5453; return v - Math.floor(v); }; shapeBody(model, 0.96 + quirk(1) * 0.1, 0.96 + quirk(2) * 0.16, quirk(3) > 0.7 ? 1.1 + quirk(4) * 0.2 : 1); } // no two officers the same build
+      model.traverse((part) => { if (part.isMesh) part.material = sheen(part.material); });
       const group = new THREE.Group();
       group.position.set(post.x, 0, post.z);
       group.rotation.y = post.facing;
@@ -486,7 +536,7 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
         action.setEffectiveWeight(clip.name === 'Idle' ? 1 : 0);
         actions[clip.name] = action;
       }
-      npcs.officers.push({ group, tilt, model, mixer, actions, post, pace: 0, officer: true, state: 'idle', health: OFFICER_HEALTH, fall: 0, timer: 0 });
+      npcs.officers.push({ group, tilt, model, mixer, actions, post, pace: 0, officer: true, state: 'idle', health: OFFICER_HEALTH, fall: 0, timer: 0, face: makeFaceLife(model) });
     }
     const people = testKind === 'man' ? [PEOPLE[1], PEOPLE[0], ...PEOPLE.slice(2)] : PEOPLE;
 
@@ -510,6 +560,11 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       model.scale.set(person.height * (person.build || 1), person.height, person.height * (person.build || 1));
       model.traverse((part) => { if (part.isMesh) part.material = person.stream ? dress(part, person) : recolour(part.material, person.clothes); });
       if (person.stream) addFace(model, person);
+      if (person.stream) { // their shape: a belly, and a head that stays head-sized however broad they are
+        const girth = person.build || 1, belly = person.belly || 1, part = (name) => model.getObjectByName(name);
+        shapeBody(model, 1, 1, belly, girth);
+        model.userData.face = makeFaceLife(model);
+      }
 
       const tilt = new THREE.Group();   // tips over when they fall
       tilt.add(model);
@@ -531,7 +586,10 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       const npc = {
         kind: person.kind, group, tilt, model, mixer, actions, halfMap, arm,
         // The striking arm's animated pose, saved so the swing can be undone each frame.
-        clean: arm.slice(0, 2).map((part) => ({ bone: part, rotation: part.quaternion.clone() })),
+        clean: [...arm.slice(0, 2), ...(person.stream ? ['Head', 'Neck', 'Spine2', 'LeftArm', 'LeftForeArm'].map(bone) : [])].filter(Boolean).map((part) => ({ bone: part, rotation: part.quaternion.clone() })),
+        parts: person.stream ? { head: bone('Head'), neck: bone('Neck'), chest: bone('Spine2'), armL: bone('LeftArm'), foreL: bone('LeftForeArm'), armR: arm[0], foreR: arm[1] } : null,
+        hair: model.userData.hair || null,
+        face: model.userData.face || null,
         home: person.home ? new THREE.Vector3(person.home[0], 0, person.home[1]) : null,
         target: new THREE.Vector3(), pace: 0, strikeTime: 0, struck: false, still: false,
         stream: !!person.stream, name: person.name, chatter: 4 + Math.random() * 25, tone: i % 3 ? 'dark' : 'tan',
@@ -799,6 +857,7 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
     cop.actions.Walk.setEffectiveWeight(cop.pace <= 1 ? cop.pace : 2 - cop.pace);
     cop.actions.Run.setEffectiveWeight(Math.max(0, cop.pace - 1));
     cop.mixer.update(dt);
+    if (cop.face && cop.state !== 'dead') liveFace(cop, dt, speeches.some((speech) => speech.who === cop));
   }
   // The cashier: stands still, and his head follows the player round the shop.
   for (const cashier of npcs.cashiers || []) {
@@ -808,6 +867,7 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
     cashier.bones.forEach((bone, i) => bone.quaternion.copy(cashier.clean[i])); // undo last frame's head turn
     if (cashier.dead <= 0) cashier.mixer.update(dt);
     cashier.bones.forEach((bone, i) => cashier.clean[i].copy(bone.quaternion));
+    if (cashier.dead <= 0) { fidget(cashier, dt); if (cashier.face) liveFace(cashier, dt, speeches.some((speech) => speech.who === cashier)); } // they glance about, shift their weight, blink, and their mouths move when they speak
     if (cashier.spot?.runner) { // an athlete: the race moves them; here they just run or stand
       cashier.pace = (cashier.pace || 0) + ((cashier.running ? 1 : 0) - (cashier.pace || 0)) * Math.min(1, 8 * dt);
       cashier.runAction.setEffectiveWeight(cashier.pace);
@@ -994,7 +1054,12 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       if (npc.temper === 'friendly') npc.chatter = 8 + Math.random() * 12; else if (npc.temper === 'grumpy' || npc.temper === 'timid') npc.chatter = 30 + Math.random() * 40; // (some never stop talking; some hardly start)
       npc.chatter = 18 + Math.random() * 30;
       npcs.quiet = 3.5;
-    }    let pace = 0;       // 0 standing, 1 walking, 2 running
+    }
+    // Now and then (one time in twenty that he comes close to somebody) they walk over to him and start talking.
+    const close = playerDistance < 6;
+    if (close && !npc.wasClose && npc.stream && !npc.gang && npc.fighter === undefined && (npc.state === 'idle' || npc.state === 'walk') && !npc.chat && !(npc.talkTime > 0) && !npcs.threat && !view.stormy && npcs.grip?.victim !== npc && (debug.greet || Math.random() < 1 / 20)) npc.approach = 10;
+    if (close) npc.wasClose = true; else if (playerDistance > 9) npc.wasClose = false;
+    let pace = 0;       // 0 standing, 1 walking, 2 running
     let heading = null; // the way they want to face
     const held = npcs.grip?.victim === npc;
     // Islanders passing close to one another sometimes stop to talk.
@@ -1077,6 +1142,13 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
           }
         }
       }
+    } else if (npc.approach > 0 && (npc.state === 'idle' || npc.state === 'walk') && !npc.chat) {
+      // Coming over for a word: they walk up to him, stop at arm's length, and say what is on their mind.
+      npc.approach -= dt;
+      heading = Math.atan2(toPlayerX, toPlayerZ);
+      if (npcs.threat || playerDistance > 13) npc.approach = 0;                       // (he has gone, or pulled a gun: never mind)
+      else if (playerDistance > 1.7) { const stride = Math.min(WALK_SPEED * 1.15 * dt, playerDistance - 1.6); position.x += toPlayerX / playerDistance * stride; position.z += toPlayerZ / playerDistance * stride; pace = 1; npc.state = 'idle'; }
+      else { npc.approach = 0; npc.talkTime = 9; npcs.quiet = 4; speak(npc, pick(OPENERS[npc.lane?.island ? (position.z < -500 ? 'cuba' : 'island') : npc.temper] || OPENERS.calm), 4.5); }
     } else if (npc.talkTime > 0 && (npc.state === 'idle' || npc.state === 'walk')) {
       // Being spoken to: they stop and face him.
       npc.talkTime -= dt;
@@ -1092,6 +1164,18 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       heading = Math.atan2(fx, fz);
       pace = 2;
       if (npc.timer <= 0) { npc.state = 'idle'; npc.timer = 1; }
+    } else if (npc.state === 'idle' && npc.cross?.stage === 'wait') {
+      // At the kerb, waiting to cross: they face the road and watch the lights. When the traffic is held, over they go.
+      heading = npc.lane === LANES[0] ? 0 : Math.PI;
+      npc.cross.waited += dt;
+      if (npc.cross.waited > 45) { npc.cross = null; npc.timer = 0; }                       // (given up)
+      else if (npc.cross.waited > 0.8 && canCross(npc.cross.x)) {
+        npc.cross.stage = 'go';
+        npc.nextLane = npc.cross.to;
+        npc.target.set(npc.cross.x + (Math.random() - 0.5) * 0.8, 0, npc.cross.to.at);
+        npc.state = 'walk';
+        npc.timer = 25;
+      }
     } else if (npc.state === 'idle') {
       if (npc.timer <= 0 && !npc.still) { if (npc.stream) stroll(npc); else wander(npc, 6, 18); }
     } else if (npc.state === 'walk') {
@@ -1101,6 +1185,8 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
         npc.state = 'idle';
         npc.timer = npc.lane?.area ? (Math.random() < 0.3 ? 0.3 : 2 + Math.random() * 9) : Math.random() < 0.6 ? 0 : 1.5 + Math.random() * 4; // on the pavements most keep walking; islanders stop and stand about
         if (npc.nextLane) { npc.lane = npc.nextLane; npc.nextLane = null; }
+        if (npc.cross?.stage === 'to' && distance < 0.5) { npc.cross.stage = 'wait'; npc.timer = 99; }   // at the kerb: now they wait
+        else if (npc.cross) npc.cross = null;                                                             // across (or never got there)
       } else {
         const beforeX = position.x, beforeZ = position.z;
         if (npc.lane?.area) {
@@ -1113,8 +1199,9 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
           heading = way;
           if (!onJamaica(position.x, position.z, 0.95)) { position.x = beforeX; position.z = beforeZ; npc.timer = 0; } // never into the sea
         } else {
-          position.x += dx / distance * WALK_SPEED * (npc.stride || 1) * dt; // (everybody walks at their own pace)
-          position.z += dz / distance * WALK_SPEED * (npc.stride || 1) * dt;
+          const brisk = npc.cross?.stage === 'go' ? 1.3 : 1;                 // (nobody dawdles in the middle of the road)
+          position.x += dx / distance * WALK_SPEED * (npc.stride || 1) * brisk * dt; // (everybody walks at their own pace)
+          position.z += dz / distance * WALK_SPEED * (npc.stride || 1) * brisk * dt;
           heading = Math.atan2(dx, dz);
         }
         pushOut(position, 0.35);
@@ -1164,14 +1251,36 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       }
     }
 
+    // Weight: nobody starts, stops or turns in an instant; everybody has a pace of their own; and people on the move
+    // step round each other (always to the same side, the way people do) instead of walking through one another.
+    const onFoot = npc.state === 'walk' || npc.state === 'chase' || npc.state === 'flee';
+    if (onFoot && npc.last && dt > 0) {
+      const mx = position.x - npc.last.x, mz = position.z - npc.last.z;
+      if (Math.hypot(mx, mz) < 1.2) {
+        npc.gait ??= 0.84 + Math.random() * 0.34;
+        const quick = npc.state === 'walk' ? npc.gait : 1, ease = Math.min(1, (npc.state === 'walk' ? 4.5 : 9) * dt);
+        npc.vx = (npc.vx || 0) + (mx / dt * quick - (npc.vx || 0)) * ease;
+        npc.vz = (npc.vz || 0) + (mz / dt * quick - (npc.vz || 0)) * ease;
+        position.x = npc.last.x + npc.vx * dt;
+        position.z = npc.last.z + npc.vz * dt;
+      } else npc.vx = npc.vz = 0;                                             // (moved somewhere else entirely)
+      for (const other of npcs) {
+        if (other === npc || other.state === 'dead' || other.away) continue;
+        const ox = position.x - other.group.position.x, oz = position.z - other.group.position.z, gap = Math.hypot(ox, oz);
+        if (gap < 0.75 && gap > 0.001) { const shove = (0.75 - gap) * 0.5; position.x += (ox / gap - oz / gap * 0.7) * shove; position.z += (oz / gap + ox / gap * 0.7) * shove; }
+      }
+    } else if (!onFoot) npc.vx = npc.vz = 0;
     pushOut(position, 0.35); // can't walk through walls
     position.y = floorAt(position);
+    const going = npc.last && dt > 0 ? Math.hypot(position.x - npc.last.x, position.z - npc.last.z) / dt : WALK_SPEED;
+    (npc.last ??= { x: 0, z: 0 }).x = position.x; npc.last.z = position.z;
+    if (npc.state === 'walk') pace = Math.min(pace, going / WALK_SPEED * 1.2);  // held up, they stand and wait, rather than walking on the spot
 
     if (heading !== null) {
       // Turn to face that way, taking the short way round.
       let turn = heading - npc.group.rotation.y;
       turn = Math.atan2(Math.sin(turn), Math.cos(turn));
-      npc.group.rotation.y += turn * Math.min(1, 10 * dt);
+      npc.group.rotation.y += turn * Math.min(1, (npc.state === 'walk' ? 5 : 10) * dt); // (a stroller turns in an arc; somebody in a hurry snaps round)
     }
 
     if (debug.pace !== null) pace = debug.pace;
@@ -1185,12 +1294,132 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
     // rewrites a bone when its animated value changes), then remember the clean pose.
     if (!npc.group.visible) continue; // out of sight: no need to animate them
     for (const { bone, rotation } of npc.clean) bone.quaternion.copy(rotation);
-    npc.mixer.update(dt);
+    npc.mixer.update(dt * (npc.state === 'walk' ? Math.max(0.55, Math.min(1.4, going / WALK_SPEED)) : 1)); // their legs keep time with the ground they cover
     for (const entry of npc.clean) entry.rotation.copy(entry.bone.quaternion);
     if (npc.state === 'strike') poseStrike(npc, playerPosition, Math.min(1, npc.strikeTime));
     if (npc.gang && npc.aiming) poseAim(npc, playerPosition);
     if (npc.state === 'mug') poseAim(npc, playerPosition); // the knife, held out at him
     if (npc.choke > 0.01) poseChoked(npc, npc.choke, (npc.chokeTime || 0) / CHOKE_TIME);
+    if (npc.parts) fidget(npc, dt);
+    if (npc.hair) swayHair(npc, dt, going);
+    if (npc.face) liveFace(npc, dt, speeches.some((speech) => speech.who === npc));
+  }
+}
+
+// What somebody says when they come over to him of their own accord. (He can answer with T.)
+const OPENERS = {
+  calm: ['Excuse me, have you got the time?', 'Sorry to bother you. Is the beach this way?', 'Do I know you from somewhere?', 'Nice day for it, isn\'t it?'],
+  friendly: ['Hey! You look like you know this town. Where is good to eat?', 'Love the hat! Where did you get it?', 'Hi there! Lovely day, isn\'t it? I just had to say.', 'You look lost, friend. Can I help?'],
+  timid: ['Um, sorry... is this the way to the bank?', 'Excuse me... you dropped... oh. No. Sorry.', 'Sorry, could you tell me where the police station is?'],
+  hothead: ['Hey. You. Were you looking at me just now?', 'You are in my way. Twice now. What is your problem?', 'Oi! That your truck parked like that?'],
+  grumpy: ['You. Is that your dog that keeps barking?', 'In my day people looked where they were going.', 'Have you seen the price of beer in this town? Have you?'],
+  tough: ['Got a light?', 'You from round here? Did not think so.', 'Word of advice: stay off Brew St after dark.'],
+  island: ['Wah gwaan, stranger? First time pon di island?', 'Yuh want a tour? Mi know every corner.', 'Bredda, yuh look like yuh need a cold drink.'],
+  cuba: ['¡Oye, amigo! ¿Primera vez en Cuba?', 'Psst. You want cigars? Very good, very cheap.', '¿Americano? Welcome, welcome!'],
+};
+// The small things people do without thinking: glance round, look at their watch, scratch their head, shift their weight.
+const fidgetTurn = new THREE.Quaternion(), fidgetAxis = new THREE.Vector3();
+function fidget(npc, dt) {
+  const calm = npc.cashier ? npc.dead <= 0 && !(npc.choke > 0.01) && !(npc.handsUp > 0.05) && !npc.running : (npc.state === 'idle' || npc.state === 'walk') && !npc.chat && !(npc.choke > 0.01);
+  if (!npc.fidget) {
+    if (!calm) return;
+    npc.fidgetWait = (npc.fidgetWait ?? 2 + Math.random() * 9) - dt;
+    if (npc.fidgetWait > 0) return;
+    const kinds = npc.cashier && !npc.stander ? ['look', 'look', 'shift'] : npc.state === 'walk' ? ['look', 'look', 'watch'] : ['look', 'look', 'watch', 'scratch', 'shift', 'shift']; // (anybody sitting or holding something keeps their arms where they are)
+    npc.fidget = { kind: debug.fidget || kinds[(Math.random() * kinds.length) | 0], t: 0, long: 1.8 + Math.random() * 1.6, way: Math.random() < 0.5 ? -1 : 1 };
+  }
+  const now = npc.fidget;
+  now.t += dt;
+  if (now.t >= now.long || !calm) { npc.fidget = null; npc.fidgetWait = debug.fidget ? 0.6 : 3 + Math.random() * 11; return; }
+  const amount = Math.sin(Math.PI * now.t / now.long) ** 0.6, parts = npc.parts, facing = npc.group.quaternion;
+  const turn = (bone, x, y, z, angle) => { if (bone) turnBoneBy(bone, fidgetTurn.setFromAxisAngle(fidgetAxis.set(x, y, z).applyQuaternion(facing).normalize(), angle)); };
+  if (now.kind === 'look') { turn(parts.neck, 0, 1, 0, now.way * 0.3 * amount); turn(parts.head, 0, 1, 0, now.way * 0.5 * amount); }
+  else if (now.kind === 'watch') { turn(parts.armL, 1, 0, 0, -0.55 * amount); turn(parts.foreL, 1, 0, 0, -1.35 * amount); turn(parts.foreL, 0, 1, 0, -0.5 * amount); turn(parts.head, 1, 0, 0, 0.38 * amount); turn(parts.head, 0, 1, 0, 0.25 * amount); }
+  else if (now.kind === 'scratch') { turn(parts.armR, 1, 0, 0, -2.0 * amount); turn(parts.foreR, 1, 0, 0, -1.5 * amount + Math.sin(now.t * 15) * 0.1 * amount); turn(parts.head, 0, 0, 1, -0.12 * amount); }
+  else { turn(parts.chest, 0, 0, 1, now.way * 0.09 * amount); turn(parts.head, 0, 0, 1, -now.way * 0.07 * amount); }
+}
+// --- Faces that are alive ---------------------------------------------------------------------------------
+// Eyes: they blink every few seconds, and now and then glance to one side and back (not often: mostly people look
+// where they are going). Mouths: while somebody is speaking, their mouth opens and closes with the words.
+const faceTint = new THREE.Color(), eyeTurn = new THREE.Quaternion(), eyeAim = new THREE.Euler();
+// Somebody's build: how tall, how broad, how much they carry round the middle. (The head stays head-sized however
+// broad they are. alreadyBroad: for people whose breadth has been set already, so that only the head needs putting right.)
+function shapeBody(model, tall, girth, belly, alreadyBroad = 0) {
+  const part = (name) => model.getObjectByName(name);
+  if (!alreadyBroad) { model.scale.x *= tall * girth; model.scale.y *= tall; model.scale.z *= tall * girth; }
+  if (belly !== 1 && part('Spine') && part('Spine1')) { part('Spine').scale.set(belly, 1, belly * 1.08); part('Spine1').scale.set(1 / belly, 1, 1 / (belly * 1.08)); }
+  if (part('Head')) part('Head').scale.setScalar(1 / (alreadyBroad || girth) ** 0.75);
+}
+// Skin with a soft sheen to it, where cloth is dull: a copy of a material with a map of where it shines.
+const sheens = new Map();
+function sheen(material) {
+  const image = material.map?.image;
+  if (!image || material.roughnessMap) return material;
+  if (sheens.has(material.uuid)) return sheens.get(material.uuid);
+  const canvas = document.createElement('canvas'), s = 256;
+  canvas.width = canvas.height = s;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(image, 0, 0, s, s);
+  const pixels = ctx.getImageData(0, 0, s, s), d = pixels.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const high = Math.max(d[i], d[i + 1], d[i + 2]), low = Math.min(d[i], d[i + 1], d[i + 2]), skin = high >= 40 && high - low >= 10 && d[i] > d[i + 1] && d[i + 1] >= d[i + 2]; // skin is the warm part of the picture
+    d[i] = 255; d[i + 1] = skin ? 116 + ((i >> 2) * 7 & 15) : 226; d[i + 2] = 0; d[i + 3] = 255;
+  }
+  ctx.putImageData(pixels, 0, 0);
+  const rough = new THREE.CanvasTexture(canvas);
+  Object.assign(rough, { flipY: material.map.flipY, wrapS: material.map.wrapS, wrapT: material.map.wrapT, colorSpace: THREE.NoColorSpace });
+  const copy = material.clone();
+  copy.roughnessMap = rough;
+  copy.roughness = 1;
+  sheens.set(material.uuid, copy);
+  return copy;
+}
+function makeFaceLife(model, tint) {
+  const head = model.getObjectByName('Head'), eyes = ['LeftEye', 'RightEye'].map((name) => model.getObjectByName(name)).filter((eye) => eye && eye.parent === head);
+  if (!head || eyes.length < 2) return null;
+  let tone = null;
+  model.traverse((part) => { if (part.isMesh && part.material.userData?.skin) tone = part.material.userData.skin; });
+  const lidTone = new THREE.Color().setRGB(...(tone || [0.78, 0.58, 0.46].map((part, n) => part * (tint?.[n] ?? 1))), THREE.SRGBColorSpace).multiplyScalar(0.92), lidPaint = new THREE.MeshStandardMaterial({ color: lidTone.clone(), roughness: 0.75 });
+  const lids = eyes.map((eye) => { const lid = new THREE.Mesh(new THREE.SphereGeometry(0.0155, 10, 8), lidPaint); lid.position.copy(eye.position); lid.position.z += 0.0035; lid.scale.set(1.3, 1, 0.55); lid.visible = false; head.add(lid); return lid; });
+  const mouth = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 8), new THREE.MeshStandardMaterial({ color: 0x2a0d0a, roughness: 0.6 }));
+  mouth.position.set(0, eyes[0].position.y - 0.066, eyes[0].position.z + 0.0125);
+  mouth.scale.set(1.25, 0.3, 0.3);
+  mouth.visible = false;
+  head.add(mouth);
+  return { eyes: eyes.map((bone) => ({ bone, rest: bone.quaternion.clone() })), lids, lidTone, lidPaint, mouth, blinkIn: 1 + Math.random() * 4, blink: 0, lookIn: Math.random() * 3, yaw: 0, pitch: 0, wantYaw: 0, wantPitch: 0, said: 0 };
+}
+function liveFace(npc, dt, talking) {
+  const face = npc.face;
+  if ((face.blinkIn -= dt) <= 0) { face.blink = 0.15; face.blinkIn = Math.random() < 0.12 ? 0.3 : 2.6 + Math.random() * 4.6; } // (now and then, two blinks close together)
+  face.blink = Math.max(0, face.blink - dt);
+  const shut = face.blink > 0 ? Math.sin(Math.PI * (1 - face.blink / 0.15)) : 0;
+  for (const lid of face.lids) { lid.visible = shut > 0.08; lid.scale.y = 0.2 + 0.85 * shut; }
+  if ((face.lookIn -= dt) <= 0) { // mostly straight ahead; a glance aside one time in three
+    const glance = !talking && !(npc.talkTime > 0) && Math.random() < 0.33;
+    face.wantYaw = glance ? (Math.random() - 0.5) * 0.62 : 0;
+    face.wantPitch = glance ? (Math.random() - 0.5) * 0.18 : 0;
+    face.lookIn = glance ? 0.5 + Math.random() * 1.1 : 1.6 + Math.random() * 4.2;
+  }
+  face.yaw += (face.wantYaw - face.yaw) * Math.min(1, 16 * dt);            // eyes move in quick jumps
+  face.pitch += (face.wantPitch - face.pitch) * Math.min(1, 16 * dt);
+  eyeTurn.setFromEuler(eyeAim.set(face.pitch, face.yaw, 0));
+  for (const eye of face.eyes) eye.bone.quaternion.copy(eye.rest).premultiply(eyeTurn);
+  if (talking) {
+    face.said += dt;
+    const open = Math.abs(Math.sin(face.said * 11.5)) * (0.45 + 0.55 * Math.abs(Math.sin(face.said * 3.7 + 1)));  // syllables, in bursts like words
+    face.mouth.visible = open > 0.14;
+    face.mouth.scale.y = 0.22 + open * 0.75;
+  } else face.mouth.visible = false;
+}
+// Hair swings back as they walk, bounces with each step, and lifts in the wind.
+function swayHair(npc, dt, going) {
+  const now = performance.now() / 1000, speed = Math.min(6, going || 0);
+  npc.hairSwing = (npc.hairSwing || 0) + (speed * 0.085 - (npc.hairSwing || 0)) * Math.min(1, 4 * dt);
+  const bounce = Math.sin(now * 9) * 0.07 * Math.min(1, speed / 1.4), gust = 0.035 + 0.3 * wind.strength.value;
+  for (const lock of npc.hair) {
+    const breeze = Math.sin(now * 1.7 + lock.phase) * gust;
+    lock.pivot.rotation.x = lock.lean + (npc.hairSwing + bounce + breeze) * lock.gain;
+    lock.pivot.rotation.z = Math.sin(now * 1.3 + lock.phase * 1.7) * gust * 0.6 * lock.gain;
   }
 }
 
@@ -1257,7 +1486,7 @@ function joinCrowd(npc, view) {
     npc.tilt.position.y = 0;
     if (npc.deathPose) { for (const { bone, from } of npc.deathPose) bone.quaternion.copy(from); npc.deathPose = null; }
     Object.assign(npc, { health: npc.maxHealth ?? HEALTH, state: 'idle', timer: Math.random() * 2, fall: 0, away: false, first: false, lane, nextLane: null,
-      dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false });
+      dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false, cross: null });
     npc.group.position.copy(spot);
     npc.group.rotation.y = lane.area ? Math.random() * Math.PI * 2 : lane.along === 'x' ? npc.dir * Math.PI / 2 : (npc.dir > 0 ? 0 : Math.PI);
     return;
@@ -1286,10 +1515,17 @@ function stroll(npc, straightBack = false) {
   let t = here + npc.dir * (10 + Math.random() * 28);
   if (t < lane.from + 1 || t > lane.to - 1) { npc.dir = -npc.dir; t = THREE.MathUtils.clamp(here + npc.dir * 14, lane.from + 1, lane.to - 1); }
   let across = lane;
-  if (!straightBack && (lane === LANES[0] || lane === LANES[1]) && Math.random() < 0.12) { // cross to the other pavement
-    across = LANES[lane === LANES[0] ? 1 : 0];
-    npc.nextLane = across;
-    t = here + npc.dir * 3;
+  npc.cross = null;
+  if (!straightBack && (lane === LANES[0] || lane === LANES[1]) && Math.random() < 0.22) { // over to the other pavement: by the nearest crossing, not just anywhere
+    const nearest = CROSSINGS.reduce((best, x) => (Math.abs(x - here) < Math.abs(best - here) ? x : best));
+    if (Math.abs(nearest - here) < 75) {
+      npc.cross = { x: nearest + (Math.random() - 0.5) * 1.8, to: LANES[lane === LANES[0] ? 1 : 0], stage: 'to', waited: 0 };
+      npc.target.set(npc.cross.x, 0, lane === LANES[0] ? -7.8 : -1.2);      // to the kerb, at the crossing
+      npc.dir = nearest > here ? 1 : -1;
+      npc.state = 'walk';
+      npc.timer = 70;
+      return;
+    }
   }
   const side = across.at + (Math.random() - 0.5) * (across.wide ?? 0.8);
   if (lane.along === 'x') npc.target.set(t, 0, side); else npc.target.set(side, 0, t);

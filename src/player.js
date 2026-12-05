@@ -6,7 +6,9 @@ const WALK_SPEED = 2.4;
 const SPRINT_SPEED = 6.5;
 const CROUCH_SPEED = 1.3;
 const JUMP_SPEED = 6.5;
-const GRAVITY = 20;
+const GRAVITY = 20;          // on the way up
+const FALL_GRAVITY = 34;     // on the way down: things fall faster than they rise, which is what makes a jump feel heavy
+const DROP = 0.55;           // a step down bigger than this is a fall
 const TURN_RATE = 12;
 const JUMP_WINDUP = 0.11; // seconds of knee-dip before leaving the ground
 
@@ -335,11 +337,15 @@ export function updatePlayer(player, input, cameraYaw, dt, halfMap) {
   const len = Math.hypot(dx, dz);
   const moving = len > 0.001;
 
-  if (moving) {
-    dx /= len; dz /= len;
-    group.position.x += dx * speed * (player.boost || 1) * dt; // boost: a burst of energy after a snack
-    group.position.z += dz * speed * (player.boost || 1) * dt;
-  }
+  if (moving) { dx /= len; dz /= len; }
+  // On the ground he goes where he is steered. In the air he keeps the speed he left the ground with, and can
+  // only nudge it: you cannot change your mind half-way through a jump.
+  const wantX = moving ? dx * speed * (player.boost || 1) : 0, wantZ = moving ? dz * speed * (player.boost || 1) : 0; // boost: a burst of energy after a snack
+  const hold = player.onGround || swimming ? 1 : Math.min(1, 1.6 * dt);
+  player.vx = (player.vx || 0) + (wantX - (player.vx || 0)) * hold;
+  player.vz = (player.vz || 0) + (wantZ - (player.vz || 0)) * hold;
+  group.position.x += player.vx * dt;
+  group.position.z += player.vz * dt;
 
   // Turn to face the way we're walking (or, when aiming, the way the camera
   // looks), taking the short way round.
@@ -382,12 +388,15 @@ export function updatePlayer(player, input, cameraYaw, dt, halfMap) {
   player.dive = swimming && deepest > 0 ? THREE.MathUtils.clamp((player.dive || 0) + (goingDown - goingUp) * dt, 0, deepest) : Math.max(0, (player.dive || 0) - 3 * dt);
   const lifted = swimming ? swellAt(group.position.x, group.position.z) * Math.max(0, 1 - player.dive) : 0; // he rides up and down on the waves
   const floor = depth > 0 ? -Math.min(depth, 1.25) + 0.9 * player.swimTilt - player.dive + lifted : floorAt(group.position);
+  if (player.onGround && depth <= 0 && group.position.y - floor > DROP) { player.onGround = false; player.velocityY = 0; } // he has walked off an edge: he falls
   if (player.onGround) {
     group.position.y += (floor - group.position.y) * Math.min(1, 18 * dt); // step up or down
   } else {
-    player.velocityY -= GRAVITY * dt;
+    if (player.velocityY > 0 && !input.jump) player.velocityY -= GRAVITY * 1.4 * dt;   // letting go of the key early makes a shorter hop
+    player.velocityY = Math.max(-45, player.velocityY - (player.velocityY > 0 ? GRAVITY : FALL_GRAVITY) * dt);
     group.position.y += player.velocityY * dt;
     if (group.position.y <= floor) {
+      player.fell = -player.velocityY;                                               // how hard he came down (a long fall hurts)
       player.land = Math.min(1, -player.velocityY / JUMP_SPEED);
       group.position.y = floor;
       player.velocityY = 0;

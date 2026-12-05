@@ -36,6 +36,23 @@ export function ranRed(wasX, x, z) {
   const dir = x > wasX ? 1 : -1;
   return SIGNALS.some((signal) => { const line = signal.x - dir * signal.half; return (wasX - line) * dir < 0 && (x - line) * dir >= 0 && lightOf(signal) === 'red'; });
 }
+// May somebody on foot cross the main road at x now? At a crossing with lights: only while the cars are held on red,
+// and with time left to get over. Anywhere else there is nothing to wait for.
+export function canCross(x) {
+  for (const signal of SIGNALS) {
+    const places = signal.crossing ? [signal.x] : [signal.x - signal.half + 2.6, signal.x + signal.half - 2.6];
+    if (!places.some((place) => Math.abs(place - x) < 2.4)) continue;
+    const t = (signalClock + signal.offset) % CYCLE;
+    return t > 18.6 && t < 25;
+  }
+  return true;
+}
+export const CROSSINGS = [24, 300, 410.6, 421.4, 618.6, 629.4, 760]; // where the zebra crossings are, along the main road
+// Side roads a car can turn into: which lane it takes going north or south, and how far up it goes.
+const JUNCTIONS = [
+  { x: 624, north: { lane: 622.5, end: 33 }, south: { lane: 625.5, end: -47 } },   // Brew St, both ways
+  { x: 416, north: { lane: 414.3, end: 76 } },                                    // the airport road
+];
 function createSignals(scene) {
   const flat = (color, roughness = 0.6, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, ...extra });
   const steel = flat(0x3a3f44, 0.5, { metalness: 0.5 }), housing = flat(0x16181a, 0.7), white = flat(0xe8e6de, 0.8);
@@ -114,6 +131,15 @@ export function createTraffic(scene, renderer, count = 10) {
     const [style, name, colour] = KINDS[made++ % KINDS.length];
     const car = Object.assign(buildCar(renderer, style, colour), { name, active: false, retry: Math.random() * 3, dir: 1, wait: 0, stun: 0, cruise: 10, traffic: true });
     seatPeople(car, Math.random() < 0.5 ? 2 : 1); // somebody at the wheel, and half the time a passenger too
+    // Indicators: an amber lamp at each corner. (Seen from the driver's seat, the car's right is toward -X.)
+    const hw = car.size?.hw ?? 0.93, hl = car.size?.hl ?? 2.4;
+    car.lamps = { left: [], right: [] };
+    for (const [name, side] of [['left', 1], ['right', -1]]) for (const end of [-1, 1]) {
+      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.06), new THREE.MeshBasicMaterial({ color: 0x4a2a08 }));
+      lamp.position.set(side * (hw - 0.08), 0.66, end * (hl - 0.02));
+      car.group.add(lamp);
+      car.lamps[name].push(lamp);
+    }
     car.group.visible = false;
     scene.add(car.group);
     traffic.push(car);
@@ -126,9 +152,13 @@ export function createTraffic(scene, renderer, count = 10) {
 // view: where the player is and which way the camera looks { x, z, cx, cz, fx, fz }.
 // blockers: things in the road to stop for: [{ x, z, r }].
 // onHoot(car): called when a held-up driver sounds the horn.
+// No two drivers are alike: each has a speed they like to cruise at, a gap they like to leave, and a way with the
+// pedals. Some turn off into a side road, indicating first, slowing for the corner, and giving way to anything
+// coming the other way before they cut across it.
 export function updateTraffic(traffic, dt, view, blockers, onHoot) {
   updateSignals(dt);
-  const nearRoad = Math.abs(view.z + 4.5) < 130;
+  const nearRoad = Math.abs(view.z + 4.5) < 130, blink = Math.sin(signalClock * 8.5) > 0;
+  const seen = (x, z) => { const dx = x - view.cx, dz = z - view.cz, distance = Math.hypot(dx, dz) || 1; return (dx * view.fx + dz * view.fz) / distance > 0.25 && distance < 118; };
   for (const car of traffic) {
     const position = car.group.position;
     if (!car.active) {
@@ -139,12 +169,39 @@ export function updateTraffic(traffic, dt, view, blockers, onHoot) {
       const dir = Math.random() < 0.5 ? 1 : -1, x = view.x + (Math.random() < 0.5 ? -1 : 1) * (105 + Math.random() * 35);
       if (x < ROAD_FROM || x > ROAD_TO) continue;
       if (traffic.some((other) => other.active && other.dir === dir && Math.abs(other.group.position.x - x) < 16)) continue;
-      const dx = x - view.cx, dz = LANES[dir] - view.cz, distance = Math.hypot(dx, dz);
-      if ((dx * view.fx + dz * view.fz) / distance > 0.25 && distance < 118) continue; // he would see it appear
-      Object.assign(car, { active: true, dir, speed: 9, cruise: 9 + Math.random() * 4, wait: 0, stun: 0 });
+      if (seen(x, LANES[dir])) continue; // he would see it appear
+      const hurry = Math.random();        // from a Sunday driver to somebody late for work
+      Object.assign(car, { active: true, dir, speed: 8, cruise: 7.5 + hurry * 6.5, keep: 4.5 + (1 - hurry) * 3.5 + Math.random(), zip: 2.6 + hurry * 3.4, wait: 0, stun: 0, turn: null, asked: null });
       position.set(x, 0, LANES[dir]);
       car.group.rotation.set(0, dir > 0 ? Math.PI / 2 : -Math.PI / 2, 0);
       car.group.visible = true;
+      continue;
+    }
+    const turn = car.turn, lit = turn && turn.stage !== 'parked' && blink ? 0xffa01a : 0x4a2a08;
+    for (const lamp of car.lamps?.left || []) lamp.material.color.setHex(turn && !turn.right ? lit : 0x4a2a08);
+    for (const lamp of car.lamps?.right || []) lamp.material.color.setHex(turn?.right ? lit : 0x4a2a08);
+    // Round the corner and away up the side road.
+    if (turn && turn.stage !== 'approach') {
+      if (turn.stage === 'arc') {
+        car.speed += Math.max(-10 * dt, Math.min(3 * dt, 4.2 - car.speed));
+        turn.a = Math.min(Math.PI / 2, turn.a + car.speed * dt / turn.r);
+        position.set(turn.xs + car.dir * turn.r * Math.sin(turn.a), 0, turn.z0 + turn.sgn * turn.r * (1 - Math.cos(turn.a)));
+        car.group.rotation.y = Math.atan2(car.dir * Math.cos(turn.a), turn.sgn * Math.sin(turn.a));
+        if (turn.a >= Math.PI / 2) turn.stage = 'side';
+      } else if (turn.stage === 'side') {
+        const left = (turn.end - position.z) * turn.sgn;
+        car.speed += Math.max(-9 * dt, Math.min(3 * dt, Math.min(6.5, Math.max(0, left) * 0.9) - car.speed));
+        position.z += turn.sgn * car.speed * dt;
+        position.x = turn.lane;
+        car.group.rotation.y = turn.sgn > 0 ? 0 : Math.PI;
+        if (left < 0.6) { turn.stage = 'parked'; turn.time = 0; car.speed = 0; }
+      } else if ((turn.time += dt) > 2.5 && (turn.time > 10 || !seen(position.x, position.z))) { // parked up: gone as soon as nobody is looking
+        car.active = false; car.group.visible = false; car.retry = 2 + Math.random() * 3; car.turn = null;
+        continue;
+      }
+      car.tailPaint?.color.setHex(car.speed < 0.3 ? 0xff3a2a : 0x8a1410);
+      for (const wheel of car.spinners) wheel.rotation.x += car.speed * dt / 0.34;
+      if (Math.abs(position.x - view.x) > 170) { car.active = false; car.group.visible = false; car.turn = null; car.retry = 1; }
       continue;
     }
     // Left far behind, or at the end of the road: off it goes.
@@ -152,7 +209,18 @@ export function updateTraffic(traffic, dt, view, blockers, onHoot) {
       car.active = false;
       car.group.visible = false;
       car.retry = 1 + Math.random() * 2;
+      car.turn = null;
       continue;
+    }
+    // Coming up to a side road: about one driver in three takes it.
+    if (!turn) for (const junction of JUNCTIONS) {
+      const along = (junction.x - position.x) * car.dir;
+      if (along < 26 || along > 44 || car.asked === junction) continue;
+      car.asked = junction;
+      const ways = ['north', 'south'].filter((way) => junction[way]);
+      if (Math.random() > 0.32) continue;
+      const way = ways[(Math.random() * ways.length) | 0], sgn = way === 'north' ? 1 : -1, right = (car.dir > 0) === (sgn > 0), r = right ? 4 : 7;
+      car.turn = { stage: 'approach', right, sgn, r, lane: junction[way].lane, end: junction[way].end, xs: junction[way].lane - car.dir * r, z0: LANES[car.dir], a: 0, time: 0 };
     }
     // How much clear road is ahead in this lane?
     let gap = 60;
@@ -161,20 +229,29 @@ export function updateTraffic(traffic, dt, view, blockers, onHoot) {
       if (along > 0.5 && along < gap + radius && Math.abs(z - position.z) < 1.25 + radius) gap = Math.max(0, along - radius);
     };
     for (const blocker of blockers) ahead(blocker.x, blocker.z, blocker.r);
-    for (const other of traffic) if (other !== car && other.active && other.dir === car.dir) ahead(other.group.position.x, other.group.position.z, 2.3);
+    for (const other of traffic) if (other !== car && other.active && other.dir === car.dir && !(other.turn && other.turn.stage !== 'approach')) ahead(other.group.position.x, other.group.position.z, 2.3);
     // A red light (or an amber one it has time to stop for): it pulls up at the stop line.
     const line = stopAhead(position.x + car.dir * 2.3, car.dir, car.speed), atLight = line < gap - 4.5;
-    if (atLight) gap = line + 4.5;
+    let keep = car.keep ?? 4.5;
+    if (atLight) { gap = line + 4.5; keep = 4.5; }
     car.stun = Math.max(0, car.stun - dt);
-    const want = car.stun > 0 ? 0 : gap < 4.5 ? 0 : Math.min(car.cruise, (gap - 4.5) * 1.1);
+    let want = car.stun > 0 ? 0 : gap < keep ? 0 : Math.min(car.cruise, (gap - keep) * 1.1);
+    let giving = false;
+    if (car.turn) { // slowing for the corner; and, turning across the road, waiting for a gap in what is coming
+      const toCorner = (car.turn.xs - position.x) * car.dir;
+      want = Math.min(want, Math.max(3.4, toCorner * 0.55));
+      if (!car.turn.right && toCorner < 3) giving = traffic.some((other) => other.active && other.dir === -car.dir && !other.turn && (position.x - other.group.position.x) * other.dir > -4 && (position.x - other.group.position.x) * other.dir < 24 && other.speed > 1);
+      if (giving) want = Math.min(want, Math.max(0, toCorner) * 2);
+      if (toCorner <= 0.05 && !giving) { car.turn.stage = 'arc'; car.turn.xs = position.x; }
+    }
     car.tailPaint?.color.setHex(want < car.speed - 0.4 || car.speed < 0.3 ? 0xff3a2a : 0x8a1410); // brake lights
-    car.speed += Math.max(-16 * dt, Math.min(4.5 * dt, want - car.speed));
+    car.speed += Math.max(-16 * dt, Math.min((car.zip ?? 4.5) * dt, want - car.speed));
     car.speed = Math.max(0, car.speed);
     position.x += car.dir * car.speed * dt;
     for (const wheel of car.spinners) wheel.rotation.x += car.speed * dt / 0.34;
     // Held up for a while: the horn.
-    car.wait = car.speed < 0.5 && car.stun <= 0 && !atLight ? car.wait + dt : 0; // (nobody hoots at a red light)
-    if (car.wait > 2.2) { car.wait = -2.5 - Math.random() * 3; onHoot?.(car); }
+    car.wait = car.speed < 0.5 && car.stun <= 0 && !atLight && !giving ? car.wait + dt : 0; // (nobody hoots at a red light)
+    if (car.wait > 2.2 + (car.keep ?? 4.5) * 0.4) { car.wait = -2.5 - Math.random() * 3; onHoot?.(car); }
   }
 }
 

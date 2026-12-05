@@ -2,12 +2,83 @@
 // asphalt with painted lines, kerbs and pavements on both sides, a zebra
 // crossing by the shop, street lamps, a fire hydrant and a street sign.
 import * as THREE from 'three';
-import { addObstacle, addFloor } from './world.js';
+import { addObstacle, addFloor, addTerrain } from './world.js';
 import { clearings } from './grass.js';
 import { block, canvasTexture, speckle } from './house.js';
 
 const LENGTH = 1900;   // the street runs the whole way across the map, along X, out to the city
 const KERB = 0.13;     // how high the pavement stands above the road
+const LOW = 0.05;      // ...and how high it is where the kerb has been dropped, at a crossing or across a side road
+const FLARE = 0.6;     // the length of the slope down to a dropped kerb
+
+// --- What pavements and kerbs are made of -----------------------------------------------------------------
+// Paving: separate slabs, 75 cm square, laid in two staggered rows. No two are quite the same colour; the joints
+// between them are dark and sunk; a few are cracked, a few stained, and the odd one has been replaced with a newer,
+// paler slab. (The picture is 6 m of pavement long and 1.5 m across. upright: for a pavement that runs along Z.)
+function drawOn(wide, tall, upright, draw) {
+  const canvas = document.createElement('canvas');
+  canvas.width = upright ? tall : wide; canvas.height = upright ? wide : tall;
+  const ctx = canvas.getContext('2d');
+  if (upright) ctx.setTransform(0, 1, 1, 0, 0, 0);
+  draw(ctx, wide, tall);
+  const picture = new THREE.CanvasTexture(canvas);
+  picture.wrapS = picture.wrapT = THREE.RepeatWrapping;
+  picture.colorSpace = THREE.SRGBColorSpace;
+  picture.anisotropy = 8;
+  return picture;
+}
+const pavingKit = {};
+export function pavingMaterial(upright = false) {
+  if (pavingKit[upright]) return pavingKit[upright];
+  const W = 1024, H = 256, S = W / 8, slabs = [];
+  for (let row = 0; row < 2; row++) for (let col = -1; col < 8; col++) slabs.push({ x: col * S + (row ? S / 2 : 0), y: row * S, light: 188 + Math.random() * 22, warm: Math.random() * 10 - 3, fresh: Math.random() < 0.06, crack: Math.random() < 0.1, stain: Math.random() < 0.16, sunk: Math.random() < 0.07 });
+  const lay = (relief) => (ctx) => {
+    ctx.fillStyle = relief ? '#000' : '#4a443c'; ctx.fillRect(0, 0, W, H);                             // the joints: whatever shows between the slabs
+    for (const slab of slabs) {
+      const { x, y } = slab, tone = slab.fresh ? slab.light + 22 : slab.light;
+      ctx.fillStyle = relief ? (slab.sunk ? '#9a9a9a' : '#d8d8d8') : `rgb(${tone + slab.warm},${tone},${tone - 12 - slab.warm})`;
+      ctx.fillRect(x + 2, y + 2, S - 4, S - 4);
+      if (relief) { ctx.fillStyle = '#fff'; ctx.fillRect(x + 6, y + 6, S - 12, S - 12); continue; }      // (each slab's edges are a little rounded off)
+      ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fillRect(x + 2, y + 2, S - 4, 2); ctx.fillRect(x + 2, y + 2, 2, S - 4);
+      ctx.fillStyle = 'rgba(0,0,0,0.13)'; ctx.fillRect(x + 2, y + S - 4, S - 4, 2); ctx.fillRect(x + S - 4, y + 2, 2, S - 4);
+      if (slab.stain) { const sx = x + 20 + Math.random() * (S - 40), sy = y + 20 + Math.random() * (S - 40), r = 12 + Math.random() * 26, blot = ctx.createRadialGradient(sx, sy, 0, sx, sy, r); blot.addColorStop(0, 'rgba(50,44,36,0.3)'); blot.addColorStop(1, 'rgba(50,44,36,0)'); ctx.fillStyle = blot; ctx.fillRect(x + 2, y + 2, S - 4, S - 4); }
+      if (slab.crack) { ctx.strokeStyle = 'rgba(40,36,30,0.7)'; ctx.lineWidth = 1.2; ctx.beginPath(); let cx = x + 4 + Math.random() * 30, cy = y + 4; ctx.moveTo(cx, cy); while (cy < y + S - 6) { cx += Math.random() * 26 - 9; cy += 8 + Math.random() * 14; ctx.lineTo(Math.min(x + S - 4, Math.max(x + 4, cx)), Math.min(y + S - 4, cy)); } ctx.stroke(); }
+    }
+    if (!relief) { for (let i = 0; i < 9000; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},0.05)`; ctx.fillRect(Math.random() * W, Math.random() * H, 1.5, 1.5); } for (let i = 0; i < 26; i++) { ctx.fillStyle = 'rgba(40,38,34,0.5)'; ctx.beginPath(); ctx.arc(Math.random() * W, Math.random() * H, 1.5 + Math.random() * 2, 0, 7); ctx.fill(); } } // grit, and old chewing gum
+  };
+  const bump = drawOn(W, H, upright, lay(true));
+  bump.colorSpace = THREE.NoColorSpace;
+  return (pavingKit[upright] = new THREE.MeshStandardMaterial({ roughness: 0.95, map: drawOn(W, H, upright, lay(false)), bumpMap: bump, bumpScale: 2.2 }));
+}
+// Kerb: a line of separate kerbstones, each 90 cm long, pale along the top edge where they have worn smooth and
+// dark along the bottom where the dirt of the gutter gathers. (The picture is four stones: 3.6 m.)
+const kerbKit = {};
+export function kerbMaterial(upright = false) {
+  if (kerbKit[upright]) return kerbKit[upright];
+  const W = 512, H = 64, S = W / 4, tones = Array.from({ length: 4 }, () => 196 + Math.random() * 20);
+  const lay = (relief) => (ctx) => {
+    ctx.fillStyle = relief ? '#000' : '#3f3a33'; ctx.fillRect(0, 0, W, H);
+    tones.forEach((tone, n) => {
+      ctx.fillStyle = relief ? '#fff' : `rgb(${tone + 4},${tone},${tone - 10})`;
+      ctx.fillRect(n * S + 2, 0, S - 4, H);
+      if (relief) return;
+      const grime = ctx.createLinearGradient(0, H * 0.35, 0, H); grime.addColorStop(0, 'rgba(40,36,30,0)'); grime.addColorStop(1, 'rgba(40,36,30,0.45)');
+      ctx.fillStyle = grime; ctx.fillRect(n * S + 2, 0, S - 4, H);
+      ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.fillRect(n * S + 2, 0, S - 4, 5);
+      if (Math.random() < 0.5) { ctx.fillStyle = 'rgba(30,28,26,0.5)'; ctx.fillRect(n * S + 10 + Math.random() * (S - 50), 3, 18 + Math.random() * 20, 3 + Math.random() * 5); } // a scuff from a tyre
+    });
+    if (!relief) for (let i = 0; i < 2500; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},0.06)`; ctx.fillRect(Math.random() * W, Math.random() * H, 1.5, 1.5); }
+  };
+  const bump = drawOn(W, H, upright, lay(true));
+  bump.colorSpace = THREE.NoColorSpace;
+  return (kerbKit[upright] = new THREE.MeshStandardMaterial({ roughness: 0.9, map: drawOn(W, H, upright, lay(false)), bumpMap: bump, bumpScale: 2.5 }));
+}
+// Lay a picture along a box so many metres to each repeat, carrying on from where the last box left off.
+export function tileAlong(mesh, metres, from = 0, alongZ = false) {
+  const uv = mesh.geometry.attributes.uv, long = alongZ ? mesh.geometry.parameters.depth : mesh.geometry.parameters.width;
+  for (let i = 0; i < uv.count; i++) { if (alongZ) uv.setY(i, uv.getY(i) * long / metres + from / metres); else uv.setX(i, uv.getX(i) * long / metres + from / metres); }
+  return mesh;
+}
 
 // nearZ: the edge of the street nearest the buildings. The street is 9 m wide in
 // all: 1.5 m of pavement, 6 m of road, 1.5 m of pavement.
@@ -51,11 +122,54 @@ export function createRoad(scene, nearZ, shopX, shopForecourtZ) {
 
   // Road surface, pavements and kerbs.
   block(street, asphalt, LENGTH, 0.04, 6, 0, 0.02, middle).castShadow = false;
-  for (const [z0, kerbZ] of [[nearZ, roadNear - 0.08], [roadFar, roadFar + 0.08]]) {
-    block(street, paving, LENGTH, KERB, 1.5, 0, KERB / 2, z0 + 0.75).castShadow = false;
-    block(street, kerbStone, LENGTH, KERB + 0.01, 0.16, 0, (KERB + 0.01) / 2, kerbZ).castShadow = false;
-    addFloor(-LENGTH / 2, LENGTH / 2, z0, z0 + 1.5, KERB);
+  // Each pavement is a run of slabs behind a line of kerbstones standing a little proud of it, with a gutter at
+  // the foot of the kerb. At every crossing, and across the mouth of every side road, the kerb is dropped: the
+  // pavement slopes down to the level of the road, with a strip of blistered paving to warn that the road is there.
+  const slabs = pavingMaterial(), kerbs = kerbMaterial(), gutter = plain(0x57554f, 0.95);
+  const blister = new THREE.MeshStandardMaterial({ roughness: 0.85, map: canvasTexture(64, (ctx, s) => { ctx.fillStyle = '#d9b64a'; ctx.fillRect(0, 0, s, s); for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { ctx.fillStyle = 'rgba(90,70,20,0.45)'; ctx.beginPath(); ctx.arc(i * 16 + 9, j * 16 + 9, 5, 0, 7); ctx.fill(); ctx.fillStyle = '#f0d070'; ctx.beginPath(); ctx.arc(i * 16 + 8, j * 16 + 8, 4.4, 0, 7); ctx.fill(); } }, 6.5, 1.25) });
+  const ZEBRAS = [shopX, 300, 410.6, 421.4, 618.6, 629.4, 760];
+  const DROPS = {
+    near: [[shopX - 1.5, shopX + 1.5], [298.5, 301.5], [409.1, 412.1], [419.9, 422.9], [617.1, 630.9], [758.5, 761.5]],   // (the long one is the mouth of Brew St, and the crossings either side of it)
+    far: [[shopX - 1.5, shopX + 1.5], [298.5, 301.5], [409.1, 422.9], [617.1, 630.9], [758.5, 761.5]],                     // (here the airport road comes in too)
+  };
+  const slope = Math.atan2(KERB - LOW, FLARE), ramp = Math.hypot(FLARE, KERB - LOW);
+  const lay = (material, long, tall, deep, x, top, z, from, metres) => { const piece = block(street, material, long, tall, deep, x, top - tall / 2, z); piece.castShadow = false; return tileAlong(piece, metres, from); };
+  for (const [name, z0, kerbZ, gutterZ, warnZ] of [['near', nearZ, roadNear - 0.1, roadNear + 0.15, roadNear - 0.5], ['far', roadFar, roadFar + 0.1, roadFar - 0.15, roadFar + 0.5]]) {
+    const zc = z0 + 0.75;
+    lay(gutter, LENGTH, 0.012, 0.3, 0, 0.052, gutterZ, 0, 3);
+    let at = -LENGTH / 2;
+    for (const [x0, x1] of [...DROPS[name], [LENGTH / 2 + FLARE, LENGTH / 2 + FLARE]]) {
+      const to = x0 - FLARE;                                                            // an ordinary stretch, up to where the next slope begins
+      if (to > at) {
+        lay(slabs, to - at, KERB, 1.5, (at + to) / 2, KERB, zc, at, 6);
+        lay(kerbs, to - at, KERB + 0.035, 0.2, (at + to) / 2, KERB + 0.035, kerbZ, at, 3.6);
+        addFloor(at, to, z0, z0 + 1.5, KERB);
+      }
+      if (x0 > LENGTH / 2) break;
+      lay(slabs, x1 - x0, LOW + 0.2, 1.5, (x0 + x1) / 2, LOW, zc, x0, 6);                // the dropped part, level with the road
+      lay(kerbs, x1 - x0, LOW + 0.212, 0.2, (x0 + x1) / 2, LOW + 0.012, kerbZ, x0, 3.6);
+      for (const [edge, way] of [[x0, -1], [x1, 1]]) {                                  // ...and the slope down to it at each end
+        for (const [material, deep, z, lift, metres] of [[slabs, 1.5, zc, 0, 6], [kerbs, 0.2, kerbZ, 0.024, 3.6]]) {
+          const piece = block(street, material, ramp, 0.3, deep, edge + way * FLARE / 2 + way * Math.sin(slope) * 0.15, (KERB + LOW) / 2 + lift - Math.cos(slope) * 0.15, z);
+          piece.rotation.z = way * slope;
+          piece.castShadow = false;
+          tileAlong(piece, metres, edge);
+        }
+      }
+      at = x1 + FLARE;
+    }
+    for (const cross of ZEBRAS) block(street, blister, 2.6, 0.012, 0.5, cross, LOW + 0.007, warnZ).castShadow = false; // where to stop: you can feel it underfoot
   }
+  // How high the pavement is where it has been dropped (everywhere else it is a flat floor, set out above).
+  addTerrain((x, z) => {
+    const drops = z > nearZ && z < roadNear ? DROPS.near : z > roadFar && z < farZ ? DROPS.far : null;
+    if (!drops) return -Infinity;
+    for (const [x0, x1] of drops) {
+      if (x < x0 - FLARE || x > x1 + FLARE) continue;
+      return x < x0 ? LOW + (KERB - LOW) * (x0 - x) / FLARE : x > x1 ? LOW + (KERB - LOW) * (x - x1) / FLARE : LOW;
+    }
+    return -Infinity;
+  });
 
   // Painted lines: a white line along each edge and yellow dashes down the middle.
   for (const lineZ of [roadNear + 0.35, roadFar - 0.35]) block(street, white, LENGTH, 0.004, 0.11, 0, 0.042, lineZ).castShadow = false;

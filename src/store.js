@@ -3,6 +3,7 @@
 // with a till, two aisles of shelves, a wall of drinks fridges, a slushie and
 // coffee corner, an ATM and a magazine rack. Everything is made in code.
 import * as THREE from 'three';
+import { stockGoods } from './goods.js';
 import { addObstacle, addFloor, addInterior } from './world.js';
 import { clearings } from './grass.js';
 import { block, canvasTexture, speckle } from './house.js';
@@ -242,14 +243,7 @@ export function createStore(scene, x, z) {
   cautionBack.rotation.x = -0.25;
 
   // Put all the stock on the shelves in one go.
-  const boxes = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ roughness: 0.55 }), stock.length);
-  const matrix = new THREE.Matrix4(), tint = new THREE.Color();
-  stock.forEach((item, i) => {
-    matrix.makeScale(item.w, item.h, item.d).setPosition(item.px, item.y, item.pz);
-    boxes.setMatrixAt(i, matrix);
-    boxes.setColorAt(i, tint.set(item.color));
-  });
-  store.add(boxes);
+  stockGoods(store, stock); // real things: bottles, tins, boxes and packets, each in its run along the shelf
   scene.add(store);
 
   // Walls you can't walk or shoot through (the doorway is left open).

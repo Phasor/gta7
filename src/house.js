@@ -8,7 +8,7 @@
 // inside they are bright panels of daylight.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { addObstacle, addFloor, addInterior, bendInWind, WIND_WAY, BEND } from './world.js';
+import { addObstacle, addFloor, addInterior, bendInWind, WIND_WAY, BEND, wind } from './world.js';
 import { clearings } from './grass.js';
 
 const WALL_HEIGHT = 2.8;
@@ -123,6 +123,19 @@ export function makeMaterials() {
   const plain = (color, roughness = 0.8, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, ...extra });
   const frondMap = frondTexture();
   const frond = (color) => new THREE.MeshStandardMaterial({ map: frondMap, color, alphaTest: 0.35, side: THREE.DoubleSide, roughness: 0.8 });
+  // Palm leaves: every leaflet is a blade of its own, with its own shade of green, and its tip trembles in the breeze.
+  const leaves = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.7 });
+  leaves.onBeforeCompile = (shader) => {
+    shader.uniforms.windStrength = wind.strength;
+    shader.uniforms.windClock = wind.clock;
+    shader.vertexShader = 'uniform float windStrength;\nuniform float windClock;\n' + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      float tremble = uv.x * uv.x * (0.012 + 0.11 * windStrength);              // nothing at the rib, most at the tip of the leaf
+      transformed.y += sin(windClock * 3.1 + position.x * 5.0 + position.z * 4.0 + position.y * 2.0) * tremble;
+      transformed.x += cos(windClock * 2.3 + position.z * 6.0) * tremble * 0.5;
+      transformed.y += sin(windClock * 0.9 + position.x * 0.8 + position.z * 0.8) * uv.y * (0.02 + 0.16 * windStrength);`); // and the whole frond nods, most at its end
+  };
+  leaves.customProgramCacheKey = () => 'palm-leaves';
+  leaves.userData.weldable = true; // (its trembling works just as well on several crowns drawn as one)
   return {
     stucco, roof, garageDoor, concrete, glass,
     trim: plain(0xf4efe3, 0.7),
@@ -133,7 +146,7 @@ export function makeMaterials() {
     metal: plain(0x9a9c9c, 0.5, { metalness: 0.6 }),
     brass: plain(0xc9a24a, 0.35, { metalness: 0.9 }),
     trunk: bendInWind(new THREE.MeshStandardMaterial({ map: bark, bumpMap: bark, bumpScale: 3, roughness: 1 })), // (palm trunks bend in a gale)
-    frond: frond(0xffffff),
+    frond: leaves,
     dryFrond: frond(0xd9b36a),            // old fronds, browning as they hang
     coconut: plain(0x6e5a34, 0.8),
     post: plain(0x6b5846, 0.9),
@@ -307,6 +320,56 @@ function frondTexture() {
   return texture;
 }
 
+// A whole crown of fronds, built leaf by leaf. Each frond is a rib that arches out and droops, with separate leaflets
+// along both sides of it: long in the middle of the frond, short at either end, each one angled forward and hanging
+// under its own weight. The young fronds in the middle stand up, and the old ones underneath hang down and go brown.
+// (A handful of different crowns are made, and every palm is given one of them, turned its own way.)
+const crowns = [];
+function crownGeometry() {
+  const which = (Math.random() * 8) | 0;
+  if (crowns[which]) return crowns[which];
+  const positions = [], colours = [], uvs = [], index = [];
+  const point = new THREE.Vector3(), next = new THREE.Vector3(), along = new THREE.Vector3(), side = new THREE.Vector3(), out = new THREE.Vector3(), tint = new THREE.Color();
+  const GREENS = [0x4f7f2c, 0x5f9336, 0x3f6b25, 0x6e9f3c, 0x7fa544, 0x4a7a30], DRY = [0xb8964a, 0xa07a3a, 0xc9a85a, 0x8a6a34];
+  const add = (v, colour, shade, tipward, outward) => { positions.push(v.x, v.y, v.z); tint.set(colour).multiplyScalar(shade); colours.push(tint.r, tint.g, tint.b); uvs.push(tipward, outward); return positions.length / 3 - 1; };
+  const COUNT = 20, STEPS = 12, LEAVES = 19; // (leaves down each side of each frond)
+  for (let i = 0; i < COUNT; i++) {
+    const start = 0.1 + 1.55 * (((i * 7) % COUNT) / COUNT) + Math.random() * 0.1, bend = 1.5 - start * 0.35, dry = start > 1.35;
+    const length = 3.0 + Math.random() * 1.0 - (start < 0.4 ? 0.8 : 0), yaw = (i / COUNT) * Math.PI * 2 * 3 + Math.random() * 0.4, cos = Math.cos(yaw), sin = Math.sin(yaw);
+    const spine = [];
+    let up = 0, away = 0;
+    for (let step = 0; step <= STEPS; step++) { spine.push(new THREE.Vector3(away * sin, up, away * cos)); const angle = start + bend * Math.pow((step + 0.5) / STEPS, 1.5); up += (length / STEPS) * Math.cos(angle); away += (length / STEPS) * Math.sin(angle); }
+    side.set(cos, 0, -sin);                                                   // across the frond
+    const ribTone = dry ? 0x9a7a3a : 0x8a9440;
+    for (let step = 0; step < STEPS; step++) {                                // the rib: stout at the crown, a thread at the tip
+      const w0 = 0.03 * (1 - step / STEPS) + 0.006, w1 = 0.03 * (1 - (step + 1) / STEPS) + 0.006, u0 = step / STEPS, u1 = (step + 1) / STEPS;
+      const a = add(point.copy(spine[step]).addScaledVector(side, -w0), ribTone, 1, 0, u0), b = add(point.copy(spine[step]).addScaledVector(side, w0), ribTone, 1, 0, u0);
+      const c = add(point.copy(spine[step + 1]).addScaledVector(side, -w1), ribTone, 1, 0, u1), d = add(point.copy(spine[step + 1]).addScaledVector(side, w1), ribTone, 1, 0, u1);
+      index.push(a, b, d, a, d, c);
+    }
+    for (let leaf = 0; leaf < LEAVES * 2; leaf++) {                           // the leaves, one at a time, left and right by turns
+      const t = 0.1 + 0.88 * (leaf + Math.random() * 0.6) / (LEAVES * 2), hand = leaf % 2 ? 1 : -1, at = t * STEPS, seg = Math.min(STEPS - 1, Math.floor(at));
+      point.lerpVectors(spine[seg], spine[seg + 1], at - seg);
+      along.subVectors(spine[seg + 1], spine[seg]).normalize();
+      const long = (0.62 + Math.random() * 0.12) * Math.sin(Math.PI * Math.min(1, 0.12 + t * 0.88)) ** 0.6 + 0.12, wide = 0.085 + 0.05 * Math.sin(Math.PI * t);
+      out.copy(side).multiplyScalar(hand * 0.8).addScaledVector(along, 0.6).normalize();   // angled forward, toward the frond's tip
+      const droop = (dry ? 0.55 : 0.3) + Math.random() * 0.2, colour = (dry ? DRY : GREENS)[(Math.random() * (dry ? DRY.length : GREENS.length)) | 0], shade = 0.8 + Math.random() * 0.35;
+      const b0 = add(next.copy(point).addScaledVector(along, -wide / 2), colour, shade * 0.8, 0, t), b1 = add(next.copy(point).addScaledVector(along, wide / 2), colour, shade * 0.8, 0, t);
+      next.copy(point).addScaledVector(out, long * 0.55); next.y -= long * droop * 0.22;
+      const mid = next.clone(), m0 = add(next.copy(mid).addScaledVector(along, -wide * 0.42), colour, shade, 0.55, t), m1 = add(next.copy(mid).addScaledVector(along, wide * 0.42), colour, shade, 0.55, t);
+      next.copy(point).addScaledVector(out, long); next.y -= long * droop;
+      const tip = add(next, colour, shade * 1.1, 1, t);
+      index.push(b0, b1, m1, b0, m1, m0, m0, m1, tip);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(index);
+  geometry.computeVertexNormals();
+  return (crowns[which] = geometry);
+}
 // A frond's shape: it leaves the crown at `start` (an angle from straight up),
 // arches over by `bend` along its length, and its two sides hang down from the rib.
 function frondGeometry(length, start, bend, width) {
@@ -425,18 +488,10 @@ export function addPalm(parent, m, x, z, height, lean) {
   // droop at the tips, and old browning ones hang down against the trunk.
   const crown = new THREE.Group();
   crown.position.set(lean, height - 0.1, 0);
-  const COUNT = 20;
-  for (let i = 0; i < COUNT; i++) {
-    const start = 0.1 + 1.55 * (((i * 7) % COUNT) / COUNT) + Math.random() * 0.1;
-    const length = 3.0 + Math.random() * 1.0 - (start < 0.4 ? 0.8 : 0);
-    const frond = new THREE.Mesh(
-      frondGeometry(length, start, 1.5 - start * 0.35, 1.25),
-      start > 1.35 ? m.dryFrond : m.frond
-    );
-    frond.castShadow = true;
-    frond.rotation.y = (i / COUNT) * Math.PI * 2 * 3 + Math.random() * 0.4;
-    crown.add(frond);
-  }
+  const fronds = new THREE.Mesh(crownGeometry(), m.frond); // (twenty fronds, some four hundred separate leaves)
+  fronds.castShadow = true;
+  fronds.rotation.y = Math.random() * Math.PI * 2;
+  crown.add(fronds);
   for (let i = 0; i < 5; i++) { // a cluster of coconuts tucked under the fronds
     const nut = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), m.coconut);
     const a = i * 1.3;

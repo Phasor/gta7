@@ -11,6 +11,7 @@ import { block, canvasTexture, speckle, makeMaterials, addPalm } from './house.j
 import { label } from './store.js';
 import { addAtm } from './city.js';
 import { buildShelf } from './goods.js';
+import { windowPane, weathered } from './panes.js';
 import { makePatrolCar } from './policestation.js';
 
 const RUNWAY_Z = 175, RUNWAY_FROM = 200, RUNWAY_TO = 800, GROUND = 0.07;
@@ -827,17 +828,17 @@ export function createAirport(scene) {
   const windowAt = (x, y, z, onSide, colour) => {
     const shutter = plain(colour, 0.75);
     if (onSide) {
-      block(scene, trim, 0.1, 1.15, 1.15, x, y, z); block(scene, pane, 0.13, 0.95, 0.95, x, y, z);
+      block(scene, trim, 0.1, 1.15, 1.15, x, y, z); block(scene, windowPane(), 0.13, 0.95, 0.95, x, y, z);
       for (const end of [-1, 1]) block(scene, shutter, 0.08, 1.05, 0.5, x, y, z + end * 0.85);
     } else {
-      block(scene, trim, 1.15, 1.15, 0.1, x, y, z); block(scene, pane, 0.95, 0.95, 0.13, x, y, z);
+      block(scene, trim, 1.15, 1.15, 0.1, x, y, z); block(scene, windowPane(), 0.95, 0.95, 0.13, x, y, z);
       for (const end of [-1, 1]) block(scene, shutter, 0.5, 1.05, 0.08, x + end * 0.85, y, z);
     }
   };
   // A house you can walk into: painted board walls on a block base, a zinc roof, shuttered windows,
   // a door standing open, and a verandah. Inside: a bed, a table and chair, a lamp and a picture.
   const buildCottage = (x, z, w, d, i, face, colour) => {
-    const H = 2.8, wallPaint = plain(colour ?? PAINT[i % 8], 0.85), wood = plain(0x6b4a30, 0.7), accent = PAINT[(i + 3) % 8];
+    const H = 2.8, wallPaint = plain(colour ?? PAINT[i % 8], 0.88, { map: weathered() }), wood = plain(0x6b4a30, 0.7), accent = PAINT[(i + 3) % 8];
     const front = shell(x, z, w, d, H, wallPaint, face);
     gable(x, z, d + 1.3, w + 1.0, KEY + H, 1.5, zinc[i % 2]);
     block(scene, plain(0x8f8a80, 1), w + 0.14, 0.4, d + 0.14, x, KEY + 0.2, z);                         // concrete block base showing round the bottom

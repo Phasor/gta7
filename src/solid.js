@@ -10,6 +10,7 @@ const ax = new THREE.Vector3(), ay = new THREE.Vector3(), az = new THREE.Vector3
 const STEP = 0.4, TALL = 1.75; // he steps over anything lower than this; anything starting above his head he walks under
 
 function consider(mesh, world, instanced) {
+  if (mesh.userData.noSolid) return;                                         // (a ramp: something to go up, not to bump into)
   const shape = mesh.geometry;
   if (!shape.boundingBox) shape.computeBoundingBox();
   box.copy(shape.boundingBox).applyMatrix4(world);

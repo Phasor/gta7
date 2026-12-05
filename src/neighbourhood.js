@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { addObstacle } from './world.js';
 import { clearings } from './grass.js';
 import { block, canvasTexture, speckle, makeMaterials, hipRoof, addWindow, addPalm } from './house.js';
+import { windowPane } from './panes.js';
 
 const SLAB = 0.15;     // concrete base
 const STOREY = 2.8;    // height of one floor
@@ -130,7 +131,7 @@ function buildHouse(scene, kit, spec) {
 
   const height = storeys * STOREY, top = SLAB + height;
   const trim = flat(spec.trim ?? 0xf4efe3, 0.7);
-  const windowKit = { trim, glass: kit.glass, shutter: flat(spec.shutters ?? 0x333333, 0.7) };
+  const windowKit = { trim, get glass() { return windowPane(); }, shutter: flat(spec.shutters ?? 0x333333, 0.7) }; // (every window its own pane of glass)
   const roadZ = d / 2 + YARD; // where the front yard meets the pavement
 
   // Measurements below are from the middle of the house, with its front toward +Z.

@@ -160,7 +160,14 @@ export function createBeerShop(scene, x, z) {
 
   // Put all the crates and bottles in place in one go each.
   const matrix = new THREE.Matrix4(), tint = new THREE.Color();
-  const crateMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ roughness: 0.6 }), boxes.length);
+  const crateSide = canvasTexture(128, (ctx, s) => { // a plastic crate: ribbed sides, a hand-hole, the brewery's name, and the necks of the bottles showing over the rim
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, s, s);
+    ctx.fillStyle = 'rgba(0,0,0,0.16)'; for (let x = 6; x < s; x += 16) ctx.fillRect(x, 26, 3, s - 34);
+    ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(0, 0, s, 5); ctx.fillRect(0, s - 6, s, 6); ctx.fillRect(0, 0, 4, s); ctx.fillRect(s - 4, 0, 4, s);
+    ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(40, 12, 48, 12);
+    ctx.fillStyle = 'rgba(255,255,255,0.9)'; ctx.fillRect(24, 50, 80, 30); ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.font = 'bold 22px Arial'; ctx.textAlign = 'center'; ctx.fillText('BEER', s / 2, 73);
+  }, 1, 1);
+  const crateMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ roughness: 0.55, map: crateSide }), boxes.length);
   boxes.forEach((item, i) => {
     crateMesh.setMatrixAt(i, matrix.makeScale(item.w, item.h, item.d).setPosition(item.px, item.y, item.pz));
     crateMesh.setColorAt(i, tint.set(item.color));

@@ -203,7 +203,10 @@ export function updateTruck(truck, input, dt, halfMap) {
   }
   if (truck.engine) { // each engine has its own voice; all of them rise with speed, and work harder under power
     const { context, voice, tone, tone2, muffle, volume, wind, windTone } = truck.engine, now = context.currentTime, pace = Math.abs(truck.speed);
-    if (truck.scooter) { // an electric motor: silent standing still, a rising whirr as it goes
+    if (truck.board) { // a skateboard: no motor, just the rumble of small hard wheels on concrete
+      tone.frequency.setTargetAtTime(70 + pace * 16, now, 0.08);
+      volume.gain.setTargetAtTime(Math.min(0.035, pace * 0.005), now, 0.08);
+    } else if (truck.scooter) { // an electric motor: silent standing still, a rising whirr as it goes
       tone.frequency.setTargetAtTime(240 + pace * 70, now, 0.08);
       volume.gain.setTargetAtTime(Math.min(0.05, pace * 0.007) * (input.throttle ? 1 : 0.6), now, 0.1);
     } else {
@@ -259,7 +262,7 @@ function thump(truck, hard) {
 export function setEngine(truck, running) {
   try {
     if (running && !truck.engine) {
-      const context = new AudioContext(), voice = truck.scooter ? { type: 'triangle', base: 240, cut: 2600, loud: 0 } : VOICES[truck.voice] || VOICES[truck.bike ? 'bike' : 'truck'];
+      const context = new AudioContext(), voice = truck.board ? { type: 'sawtooth', base: 70, cut: 420, loud: 0 } : truck.scooter ? { type: 'triangle', base: 240, cut: 2600, loud: 0 } : VOICES[truck.voice] || VOICES[truck.bike ? 'bike' : 'truck'];
       const tone = context.createOscillator(), muffle = context.createBiquadFilter(), volume = context.createGain();
       tone.type = voice.type;
       tone.frequency.value = voice.base;

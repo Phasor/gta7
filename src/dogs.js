@@ -161,17 +161,19 @@ function makeDog(breed, colours) {
   muzzle.scale.set(1, 1, 0.8);
   add(new THREE.SphereGeometry(muzzleWide * 0.8, 10, 8), mask, 0, -skullSize * 0.3, skullSize * 0.78 + muzzleLength, head).scale.set(1, 0.8, 0.8);
   add(new THREE.SphereGeometry(skullSize * 0.5, 10, 8), top, 0, skullSize * 0.02, skullSize * 0.62, head).scale.set(1.05, 0.7, 1); // the brow, stepping down to the muzzle
-  add(new THREE.SphereGeometry(muzzleWide * 0.4, 10, 8), dark, 0, -skullSize * 0.22, skullSize * 0.78 + muzzleLength + muzzleWide * 0.5, head); // nose
+  add(new THREE.SphereGeometry(muzzleWide * 0.4, 10, 8), new THREE.MeshStandardMaterial({ color: 0x0a0a0b, roughness: 0.08, metalness: 0.2 }), 0, -skullSize * 0.22, skullSize * 0.78 + muzzleLength + muzzleWide * 0.5, head).scale.set(1.15, 0.85, 0.9); // nose: wet, so it shines
   const jaw = new THREE.Group();                             // the lower jaw drops open to bark and pant
   jaw.position.set(0, -skullSize * 0.56, skullSize * 0.6);
   add(new THREE.BoxGeometry(muzzleWide * 1.3, muzzleWide * 0.34, muzzleLength * 0.98), mask, 0, 0, muzzleLength * 0.5, jaw);
   const tongue = add(new THREE.BoxGeometry(muzzleWide * 0.8, 0.008, muzzleLength * 0.8), pink, 0, muzzleWide * 0.2, muzzleLength * 0.62, jaw);
   head.add(jaw);
+  const eyes = [];
   for (const side of [-1, 1]) {
     const eye = add(new THREE.SphereGeometry(skullSize * 0.115, 10, 8), breed.blueEyes ? new THREE.MeshStandardMaterial({ color: 0x8fc8f0, roughness: 0.2 }) : new THREE.MeshStandardMaterial({ color: 0x2a1a0c, roughness: 0.2 }),
       side * skullSize * 0.5, skullSize * 0.2, skullSize * 0.82, head);
     add(new THREE.SphereGeometry(skullSize * 0.07, 6, 6), dark, side * skullSize * 0.02, 0, skullSize * 0.06, eye);                    // pupil
     add(new THREE.SphereGeometry(skullSize * 0.022, 6, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), skullSize * 0.03, skullSize * 0.04, skullSize * 0.11, eye); // the glint
+    eyes.push(eye);
     if (breed.coat === 'blacktan') add(new THREE.SphereGeometry(skullSize * 0.11, 8, 6), point, side * skullSize * 0.42, skullSize * 0.46, skullSize * 0.74, head); // tan eyebrow spots
   }
   const ears = [-1, 1].map((side) => {
@@ -252,7 +254,7 @@ function makeDog(breed, colours) {
     tailRest = breed.tail === 'bushy' ? 0.45 : 1.0;
   }
   tail.rotation.x = tailRest;
-  return { group: dog, body, head, jaw, tongue, ears, legs, tail, tailRest };
+  return { group: dog, body, head, jaw, tongue, ears, eyes, legs, tail, tailRest, legLength, half };
 }
 
 // --- The dogs in the world -------------------------------------------------------------------------
@@ -341,7 +343,7 @@ export function updateDogs(dogs, dt, time, playerPosition, world) {
         if (dog.state === 'greet') { dog.state = 'idle'; dog.timer = 1; }
         const tx = dog.target.x - position.x, tz = dog.target.z - position.z, left = Math.hypot(tx, tz);
         if (dog.state === 'walk' && left > 0.4 && dog.timer > 0) { heading = Math.atan2(tx, tz); speed = WALK; }
-        else if (dog.state === 'walk') { dog.state = 'idle'; dog.timer = 2 + Math.random() * 6; }
+        else if (dog.state === 'walk') { dog.state = 'idle'; dog.timer = Math.random() < 0.4 ? 9 + Math.random() * 12 : 2 + Math.random() * 5; dog.sniff = Math.random() < 0.5 ? 1.5 + Math.random() * 2 : 0; } // (sometimes a long stop: time to sit, and then to lie down)
         else if (dog.timer <= 0) { // somewhere new to sniff, never far from home
           const angle = Math.random() * 6.28, far = 2 + Math.random() * 6;
           dog.target.set(dog.home.x + Math.cos(angle) * far, 0, dog.home.z + Math.sin(angle) * far);
@@ -352,6 +354,20 @@ export function updateDogs(dogs, dt, time, playerPosition, world) {
       }
     }
 
+    // Nothing to do: a friendly dog sits down, and if nothing happens for a while it lies down. One that has come
+    // over to say hello sits in front of you. (They get up again before they go anywhere.)
+    const atRest = !dog.show && !breed.hostile && speed === 0 && (dog.state === 'idle' || dog.state === 'greet');
+    dog.still = atRest ? (dog.still || 0) + dt : 0;
+    dog.sniff = Math.max(0, (dog.sniff || 0) - dt);
+    let sitting = atRest && dog.sniff <= 0 && (dog.state === 'greet' ? dog.still > 0.6 : dog.still > 1.6) ? 1 : 0, lying = atRest && dog.state === 'idle' && dog.still > 7.5 ? 1 : 0;
+    if (dog.show && dog.pose) { sitting = dog.pose === 'sit' ? 1 : 0; lying = dog.pose === 'lie' ? 1 : 0; }
+    if (lying) sitting = 0;
+    dog.sit = (dog.sit || 0) + (sitting - (dog.sit || 0)) * Math.min(1, 4.5 * dt);
+    dog.lie = (dog.lie || 0) + (lying - (dog.lie || 0)) * Math.min(1, 3 * dt);
+    const down = Math.max(dog.sit, dog.lie);
+    // They gather speed and lose it, rather than starting and stopping like a switch.
+    dog.vel = (dog.vel || 0) + (speed * (1 - down) ** 2 - (dog.vel || 0)) * Math.min(1, (speed > (dog.vel || 0) ? 4 : 7) * dt);
+    if (speed > 0) speed = Math.max(0.05, dog.vel);
     // Moving, and not through walls or into deep water.
     if (speed > 0 && heading !== null) {
       const beforeX = position.x, beforeZ = position.z;
@@ -368,7 +384,7 @@ export function updateDogs(dogs, dt, time, playerPosition, world) {
     if (heading !== null) {
       let turn = heading - dog.group.rotation.y;
       turn = Math.atan2(Math.sin(turn), Math.cos(turn));
-      dog.group.rotation.y += turn * Math.min(1, 9 * dt);
+      dog.group.rotation.y += turn * Math.min(1, (dog.pace > 3 ? 7.5 : 3.8) * dt); // (a walking dog turns in a curve; a running one whips round)
     }
 
     // --- How it moves its body ---
@@ -388,25 +404,47 @@ export function updateDogs(dogs, dt, time, playerPosition, world) {
         middle.rotation.x = leg.rests[1] + lift * (0.6 + 0.35 * run);
         low.rotation.x = leg.rests[2] - lift * (0.35 + 0.2 * run);
       }
-      leg.paw.rotation.x = -(top.rotation.x + middle.rotation.x + low.rotation.x) * (1 - lift) + lift * 0.5; // flat on the ground when down, toes hanging when lifted
+      // Sitting: the front legs stay straight while the haunches fold right up under the rump. Lying: the front
+      // legs stretch out along the ground and the back ones tuck in alongside.
+      const sit = dog.sit, lie = dog.lie, stand = Math.max(0, 1 - sit - lie), SIT = leg.front ? [leg.rests[0] + 0.62, leg.rests[1], leg.rests[2]] : [-0.95, 2.55, -2.2], LIE = leg.front ? [-1.25, -0.25, 0.05] : [-1.3, 2.5, -1.25];
+      top.rotation.x = top.rotation.x * stand + SIT[0] * sit + LIE[0] * lie;
+      middle.rotation.x = middle.rotation.x * stand + SIT[1] * sit + LIE[1] * lie;
+      low.rotation.x = low.rotation.x * stand + SIT[2] * sit + LIE[2] * lie;
+      leg.paw.rotation.x = -(top.rotation.x + middle.rotation.x + low.rotation.x) * (1 - lift) + lift * 0.5 + 0.62 * sit; // flat on the ground when down, toes hanging when lifted
     }
-    dog.body.position.y = Math.abs(Math.sin(dog.gait)) * 0.025 * stride + Math.sin(time * 2.2 + dog.gait) * 0.004; // the bounce of the trot, and breathing
-    dog.body.rotation.x = -run * 0.06 - dog.mood * 0.05;
-    dog.body.rotation.z = 0;
+    const wagging = Math.max(happy, dog.pat > 0 ? 1 : 0);
+    dog.body.position.y = Math.abs(Math.sin(dog.gait)) * 0.025 * stride + Math.sin(time * 2.2 + dog.gait) * 0.004 // the bounce of the trot, and breathing
+      - dog.sit * Math.max(0, dog.legLength * 0.85 - Math.sin(0.62) * dog.half * 0.74) - dog.lie * dog.legLength * 0.9;   // ...and down onto its haunches, or its belly
+    dog.body.rotation.x = -run * 0.06 - dog.mood * 0.05 - dog.sit * 0.62;
+    dog.body.rotation.y = Math.sin(dog.gait) * 0.05 * stride + Math.sin(time * (9 + wagging * 5)) * 0.05 * wagging;        // the spine swings from side to side as it walks, and the whole back end goes with the tail
+    dog.body.rotation.z = Math.sin(dog.gait + 1.2) * 0.03 * stride;                                                        // the hips roll
+    dog.body.scale.x = 1 + Math.sin(time * (panting ? 7.5 : 2.2) + dog.gait) * (panting ? 0.022 : 0.01);                   // its sides go in and out as it breathes
     // Tail: a wag for friends, stiff and high for strangers.
     const wag = Math.max(happy, dog.pat > 0 ? 1 : 0);
     dog.tail.rotation.x = dog.tailRest + (dog.tailRest > 0 ? dog.mood * 0.9 + wag * 0.35 : 0);
-    dog.tail.rotation.z = Math.sin(time * (9 + wag * 5)) * 0.65 * wag;
+    dog.tail.rotation.z = Math.sin(time * (9 + wag * 5)) * 0.65 * wag + Math.sin(dog.gait - 0.8) * 0.14 * stride; // (and it swings behind a walking dog)
     // Head: watching the player when he is near, dropping to sniff on a walk, thrown up with each bark.
     dog.bark = Math.max(0, dog.bark - dt * 4.5);
     const watching = distance < 12 && !dog.show ? 1 : 0;
     aim.set(dx, 0, dz).normalize();
     const side = Math.atan2(Math.sin(Math.atan2(dx, dz) - dog.group.rotation.y), Math.cos(Math.atan2(dx, dz) - dog.group.rotation.y));
-    dog.head.rotation.y += (THREE.MathUtils.clamp(side, -1, 1) * watching - dog.head.rotation.y) * Math.min(1, 6 * dt);
-    dog.head.rotation.x += ((dog.state === 'walk' ? 0.5 : -0.1 * watching) - dog.bark * 0.35 - dog.mood * -0.15 - dog.head.rotation.x) * Math.min(1, 7 * dt);
+    // With nobody to watch, it looks about: something over there, then something over here.
+    if (!watching && (dog.glanceIn = (dog.glanceIn ?? 1) - dt) <= 0) { dog.glance = Math.random() < 0.5 ? 0 : (Math.random() - 0.5) * 1.3; dog.glanceIn = 1 + Math.random() * 3.5; }
+    const nosing = dog.state === 'walk' || dog.sniff > 0;                                                                   // nose down, working at a smell
+    dog.head.rotation.y += ((watching ? THREE.MathUtils.clamp(side, -1, 1) : nosing ? Math.sin(time * 2.6 + dog.gait) * 0.22 : dog.glance || 0) - dog.head.rotation.y) * Math.min(1, (watching ? 6 : 3.5) * dt);
+    dog.head.rotation.x += ((nosing ? 0.55 + Math.sin(time * 8.5) * 0.06 + (dog.sniff > 0 ? 0.25 : 0) : -0.1 * watching + dog.lie * 0.3 + dog.sit * 0.5) - dog.bark * 0.35 - dog.mood * -0.15 - dog.head.rotation.x) * Math.min(1, 7 * dt);
+    dog.head.rotation.z += ((watching && !breed.hostile && dog.sit > 0.6 ? Math.sin(time * 0.5 + dog.gait) > 0.6 ? 0.32 : 0 : 0) - dog.head.rotation.z) * Math.min(1, 5 * dt); // sitting looking up at you, it tilts its head now and then
+    // Eyes: a blink every few seconds, and half shut when it has been lying a while.
+    if ((dog.blinkIn = (dog.blinkIn ?? 2) - dt) <= 0) { dog.blink = 0.16; dog.blinkIn = 2 + Math.random() * 4; }
+    dog.blink = Math.max(0, (dog.blink || 0) - dt);
+    for (const eye of dog.eyes || []) eye.scale.y = Math.max(0.08, 1 - Math.sin(Math.PI * (1 - dog.blink / 0.16)) * (dog.blink > 0 ? 0.92 : 0) - dog.lie * (dog.still > 12 ? 0.6 : 0.15));
     dog.jaw.rotation.x = Math.max(dog.bark * 0.6, panting * (0.2 + Math.sin(time * 9) * 0.06), dog.mood * 0.22);
     dog.tongue.visible = panting > 0 && dog.bark < 0.2;
-    for (const [i, ear] of dog.ears.entries()) ear.rotation.x = -dog.mood * 0.35 + Math.sin(time * 1.3 + i) * 0.03;
+    for (const [i, ear] of dog.ears.entries()) { // ears: pricked toward whoever it is watching, laid back when angry, and flicking at flies
+      if (Math.random() < dt * 0.25) ear.userData.flick = 0.3;
+      ear.userData.flick = Math.max(0, (ear.userData.flick || 0) - dt);
+      ear.rotation.x = -dog.mood * 0.35 + Math.sin(time * 1.3 + i) * 0.03 + watching * 0.14 * (1 - dog.mood) + Math.sin(ear.userData.flick * 40) * 0.25 * ear.userData.flick / 0.3;
+    }
   }
 }
 
