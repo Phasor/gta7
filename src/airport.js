@@ -23,81 +23,161 @@ const sign = (text, small, background, ink, w = 512, h = 128) => new THREE.MeshB
 
 // The body: turned from an outline [distance along, radius], nose first, and painted with a
 // stripe, a grey belly and a row of windows down each side.
-function fuselage(outline, { stripe, windows, squash = 1 }) {
-  const paint = document.createElement('canvas');
-  paint.width = 256;
-  paint.height = 512;
-  const ctx = paint.getContext('2d');
-  ctx.fillStyle = '#f4f4f0';
-  ctx.fillRect(0, 0, 256, 512);
-  ctx.fillStyle = '#b9bcc0';                                    // belly (the bottom is at both edges of the picture)
-  ctx.fillRect(0, 0, 26, 512); ctx.fillRect(230, 0, 26, 512);
-  ctx.fillStyle = stripe;
-  for (const x of [52, 190]) ctx.fillRect(x, 0, 14, 512);       // a stripe along each side
-  if (windows) {
-    ctx.fillStyle = '#1b2a38';
-    const [from, to, count] = windows;                           // as fractions of the length, tail to nose
-    for (let i = 0; i < count; i++) for (const x of [76, 170]) ctx.fillRect(x, 512 - (from + (to - from) * i / (count - 1)) * 512 - 4, 10, 8);
+export function fuselage(outline, { stripe, windows, squash = 1, base = '#f4f4f0', belly = '#b9bcc0', military = false }) {
+  const W = 512, H = 1024, paint = document.createElement('canvas'), relief = document.createElement('canvas');
+  paint.width = relief.width = W; paint.height = relief.height = H;
+  const ctx = paint.getContext('2d'), dent = relief.getContext('2d');
+  ctx.fillStyle = base; ctx.fillRect(0, 0, W, H);
+  dent.fillStyle = '#fff'; dent.fillRect(0, 0, W, H);
+  if (military) { // two greys, in soft-edged patches, and a paler underside
+    for (let i = 0; i < 26; i++) { const x = 60 + Math.random() * (W - 120), y = Math.random() * H, r = 50 + Math.random() * 110, blot = ctx.createRadialGradient(x, y, r * 0.5, x, y, r); const tone = i % 2 ? '70,78,82' : '150,158,160'; blot.addColorStop(0, `rgba(${tone},0.55)`); blot.addColorStop(1, `rgba(${tone},0)`); ctx.fillStyle = blot; ctx.fillRect(0, 0, W, H); }
   }
-  const map = new THREE.CanvasTexture(paint);
+  for (const [x0, x1] of [[0, 56], [W - 56, W]]) { const edge = ctx.createLinearGradient(x0, 0, x1, 0); edge.addColorStop(x0 ? 0 : 1, 'rgba(0,0,0,0)'); edge.addColorStop(x0 ? 0.35 : 0.65, belly); edge.addColorStop(x0 ? 1 : 0, belly); ctx.fillStyle = edge; ctx.fillRect(x0, 0, x1 - x0, H); } // the belly (the bottom is at both edges of the picture)
+  if (!military) for (const x of [104, 380]) { ctx.fillStyle = stripe; ctx.fillRect(x, 0, 28, H); ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fillRect(x + 32, 0, 4, H); ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.fillRect(x - 6, 0, 3, H); } // a stripe along each side, with a pinstripe above and below
+  // The skin is made of panels: you can see every join, and the rows of rivets along them.
+  const joins = (context, tone, wide) => {
+    context.strokeStyle = tone; context.lineWidth = wide;
+    for (let y = 0; y <= H; y += 64) { context.beginPath(); context.moveTo(0, y + (y % 128 ? 3 : 0)); context.lineTo(W, y + (y % 128 ? 3 : 0)); context.stroke(); }
+    for (const x of [56, 152, 256, 360, 456]) { context.beginPath(); context.moveTo(x, 0); context.lineTo(x, H); context.stroke(); }
+  };
+  joins(ctx, 'rgba(20,24,28,0.3)', 1.4); joins(dent, '#000', 2.2);
+  ctx.fillStyle = 'rgba(20,24,28,0.22)';
+  for (let y = 0; y <= H; y += 64) for (let x = 6; x < W; x += 11) ctx.fillRect(x, y + (y % 128 ? 3 : 0) + 4, 1.6, 1.6);
+  for (const x of [56, 152, 256, 360, 456]) for (let y = 5; y < H; y += 11) ctx.fillRect(x + 4, y, 1.6, 1.6);
+  if (windows) { // each window a dark pane in a bright metal frame
+    const [from, to, count] = windows;                           // as fractions of the length, tail to nose
+    for (let i = 0; i < count; i++) for (const x of [152, 340]) {
+      const y = H - (from + (to - from) * i / (count - 1)) * H - 8;
+      ctx.fillStyle = '#c9ccd0'; ctx.beginPath(); ctx.roundRect(x - 2, y - 2, 24, 20, 6); ctx.fill();
+      ctx.fillStyle = '#16222e'; ctx.beginPath(); ctx.roundRect(x, y, 20, 16, 5); ctx.fill();
+      ctx.fillStyle = 'rgba(160,200,230,0.35)'; ctx.fillRect(x + 2, y + 2, 16, 4);
+    }
+  }
+  if (!military) { ctx.strokeStyle = 'rgba(20,24,28,0.55)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(140, H * 0.8, 40, 54, 5); ctx.stroke(); ctx.fillStyle = 'rgba(20,24,28,0.6)'; ctx.fillRect(170, H * 0.8 + 26, 6, 3); } // the door, and its handle
+  ctx.fillStyle = military ? 'rgba(50,56,60,0.9)' : 'rgba(205,208,210,0.95)'; ctx.fillRect(0, H * 0.965, W, H * 0.035);                                                                                                  // the nose cone, of a different stuff from the rest
+  // Dirt: streaks running back along the belly from every join, and a general dulling toward the tail.
+  for (let i = 0; i < 70; i++) { const x = Math.random() < 0.5 ? Math.random() * 90 : W - Math.random() * 90, y = Math.random() * H; ctx.fillStyle = `rgba(40,36,30,${0.03 + Math.random() * 0.06})`; ctx.fillRect(x, y - 60 - Math.random() * 120, 2 + Math.random() * 4, 60 + Math.random() * 120); }
+  for (let i = 0; i < 9000; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},0.035)`; ctx.fillRect(Math.random() * W, Math.random() * H, 1.5, 1.5); }
+  const map = new THREE.CanvasTexture(paint), bump = new THREE.CanvasTexture(relief);
   map.colorSpace = THREE.SRGBColorSpace;
-  const geometry = new THREE.LatheGeometry(outline.map(([along, radius]) => new THREE.Vector2(radius, along)), 24);
+  map.anisotropy = 8;
+  const geometry = new THREE.LatheGeometry(outline.map(([along, radius]) => new THREE.Vector2(radius, along)), 28);
   geometry.rotateX(Math.PI / 2);
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ map, roughness: 0.35, metalness: 0.25 }));
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshPhysicalMaterial({ map, bumpMap: bump, bumpScale: 0.5, roughness: military ? 0.55 : 0.3, metalness: 0.25, clearcoat: military ? 0.12 : 0.7, clearcoatRoughness: 0.25 }));
   mesh.scale.x = squash;
   mesh.castShadow = true;
   return mesh;
 }
+// The skin of a wing or a fin: the same panels and rivets, a join every couple of metres. (Pale, so that it takes
+// the colour of whatever it is put on.)
+let wingPicture = null;
+const wingSkins = new Map();
+function wingSkin(material) {
+  if (wingSkins.has(material.uuid)) return wingSkins.get(material.uuid);
+  if (!wingPicture) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 256, 256);
+    ctx.strokeStyle = 'rgba(20,24,28,0.3)'; ctx.lineWidth = 1.4;
+    for (const at of [0, 128, 192]) { ctx.beginPath(); ctx.moveTo(at, 0); ctx.lineTo(at, 256); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0, at); ctx.lineTo(256, at); ctx.stroke(); }
+    ctx.fillStyle = 'rgba(20,24,28,0.2)';
+    for (const at of [0, 128, 192]) for (let n = 5; n < 256; n += 11) { ctx.fillRect(at + 4, n, 1.6, 1.6); ctx.fillRect(n, at + 4, 1.6, 1.6); }
+    for (let i = 0; i < 16; i++) { ctx.fillStyle = `rgba(40,36,30,${0.03 + Math.random() * 0.05})`; ctx.fillRect(Math.random() * 256, Math.random() * 256, 30 + Math.random() * 80, 2 + Math.random() * 3); } // streaks, back from the leading edge
+    wingPicture = new THREE.CanvasTexture(canvas);
+    wingPicture.colorSpace = THREE.SRGBColorSpace;
+    wingPicture.wrapS = wingPicture.wrapT = THREE.RepeatWrapping;
+    wingPicture.repeat.set(0.5, 0.5);
+    wingPicture.anisotropy = 8;
+  }
+  const skin = new THREE.MeshPhysicalMaterial({ color: material.color, map: wingPicture, roughness: Math.max(0.3, material.roughness), metalness: material.metalness, clearcoat: material.roughness < 0.45 ? 0.6 : 0.1, clearcoatRoughness: 0.3 });
+  wingSkins.set(material.uuid, skin);
+  return skin;
+}
+// Navigation lights: red on the left wing tip, green on the right, white on the tail, and a red beacon on top that flashes.
+export function navLights(plane, { left, right, tail, top }, size = 0.07) {
+  const lamp = (colour, [x, y, z]) => { const light = new THREE.Mesh(new THREE.SphereGeometry(size, 10, 8), new THREE.MeshBasicMaterial({ color: colour })); light.position.set(x, y, z); plane.add(light); return light; };
+  if (left) lamp(0xff2a1a, left);
+  if (right) lamp(0x2aff5a, right);
+  if (tail) lamp(0xffffff, tail);
+  if (top) { const beacon = lamp(0xff2a1a, top); beacon.onBeforeRender = () => beacon.material.color.setRGB(performance.now() % 1300 < 130 ? 1 : 0.18, 0.03, 0.02); }
+}
 // A wing or tailplane, seen from above: points are [out along the span, forward]. It is made for one side and mirrored.
-function wingPair(points, thickness, material) {
+export function wingPair(points, thickness, material) {
   const pair = new THREE.Group();
   for (const side of [-1, 1]) {
     const shape = new THREE.Shape(points.map(([span, forward]) => new THREE.Vector2(span * side, forward)));
     const geometry = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: true, bevelThickness: thickness * 0.4, bevelSize: thickness * 0.4, bevelSegments: 2 });
     geometry.rotateX(Math.PI / 2);
-    const mesh = new THREE.Mesh(geometry, material);
+    const mesh = new THREE.Mesh(geometry, wingSkin(material));
     mesh.castShadow = true;
     pair.add(mesh);
   }
   return pair;
 }
 // The tail fin, seen from the side: points are [forward, up].
-function fin(points, thickness, material) {
+export function fin(points, thickness, material) {
   const geometry = new THREE.ExtrudeGeometry(new THREE.Shape(points.map(([forward, up]) => new THREE.Vector2(forward, up))), { depth: thickness, bevelEnabled: false });
   geometry.rotateY(-Math.PI / 2);
   geometry.translate(thickness / 2, 0, 0);
-  const mesh = new THREE.Mesh(geometry, material);
+  const mesh = new THREE.Mesh(geometry, wingSkin(material));
   mesh.castShadow = true;
   return mesh;
 }
-function wheelLeg(plane, x, z, height, size) {
-  const steel = plain(0x9ea3a7, 0.4, { metalness: 0.7 }), rubber = plain(0x17181a, 0.95);
-  const strut = new THREE.Mesh(new THREE.CylinderGeometry(size * 0.16, size * 0.16, height, 8), steel);
-  strut.position.set(x, height / 2 + size * 0.5, z);
+export function wheelLeg(plane, x, z, height, size) {
+  // A leg of the undercarriage: a stout upper sleeve, a bright piston sliding in it, a link to stop it twisting,
+  // a door that the wheel folds away behind, and a tyre on a metal hub.
+  const steel = plain(0x9ea3a7, 0.4, { metalness: 0.7 }), chrome = plain(0xdfe2e4, 0.15, { metalness: 0.95 }), rubber = plain(0x17181a, 0.95), hubcap = plain(0xc4c8cc, 0.3, { metalness: 0.8 }), panel = plain(0xcfd2d6, 0.4, { metalness: 0.3 });
+  const part = (mesh, px, py, pz) => { mesh.position.set(px, py, pz); mesh.castShadow = true; plane.add(mesh); return mesh; };
+  const top = height + size * 0.5 + size * 0.5, axle = size;
+  part(new THREE.Mesh(new THREE.CylinderGeometry(size * 0.26, size * 0.26, height * 0.55, 10), steel), x, top - height * 0.275, z);
+  part(new THREE.Mesh(new THREE.CylinderGeometry(size * 0.15, size * 0.15, height * 0.6, 10), chrome), x, axle + height * 0.3, z);
+  part(new THREE.Mesh(new THREE.BoxGeometry(size * 0.12, height * 0.34, size * 0.5), steel), x, axle + height * 0.3, z - size * 0.3).rotation.x = 0.5;
+  if (size >= 0.2) part(new THREE.Mesh(new THREE.BoxGeometry(size * 0.08, height * 0.75, size * 1.9), panel), x + (x > 0 ? 1 : x < 0 ? -1 : 1) * size * 0.7, top - height * 0.33, z).rotation.z = (x >= 0 ? -1 : 1) * 0.12;
   for (const side of size > 0.5 ? [-1, 1] : [0]) {
-    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(size, size, size * 0.55, 16), rubber);
-    wheel.rotation.z = Math.PI / 2;
-    wheel.position.set(x + side * size * 0.45, size, z);
-    plane.add(wheel);
+    const tyre = part(new THREE.Mesh(new THREE.CylinderGeometry(size, size, size * 0.55, 20), rubber), x + side * size * 0.45, axle, z);
+    tyre.rotation.z = Math.PI / 2;
+    for (const face of [-1, 1]) part(new THREE.Mesh(new THREE.CylinderGeometry(size * 0.55, size * 0.55, size * 0.06, 14), hubcap), x + side * size * 0.45 + face * size * 0.28, axle, z).rotation.z = Math.PI / 2;
   }
-  plane.add(strut);
+  part(new THREE.Mesh(new THREE.CylinderGeometry(size * 0.1, size * 0.1, size * (size > 0.5 ? 1.5 : 0.7), 8), steel), x, axle, z).rotation.z = Math.PI / 2;
 }
 function jetEngine(plane, x, y, z, radius, length, colour) {
-  const shell = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius * 0.82, length, 18), plain(colour, 0.35, { metalness: 0.4 }));
+  const shell = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius * 0.82, length, 22), new THREE.MeshPhysicalMaterial({ color: colour, roughness: 0.3, metalness: 0.4, clearcoat: 0.6, clearcoatRoughness: 0.3 }));
   shell.rotation.x = Math.PI / 2;
   shell.position.set(x, y, z);
   shell.castShadow = true;
-  const mouth = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.86, radius * 0.86, 0.06, 18), plain(0x17181a, 0.5));
-  mouth.rotation.x = Math.PI / 2;
-  mouth.position.set(x, y, z + length / 2 + 0.01);
-  const lip = new THREE.Mesh(new THREE.TorusGeometry(radius * 0.94, radius * 0.09, 8, 20), plain(0xc9ccd0, 0.2, { metalness: 0.9 }));
+  // Look into the front and you see the fan: a ring of blades round a pointed hub.
+  const blades = document.createElement('canvas');
+  blades.width = blades.height = 128;
+  const ctx = blades.getContext('2d');
+  ctx.fillStyle = '#0c0d0f'; ctx.fillRect(0, 0, 128, 128);
+  ctx.translate(64, 64);
+  for (let n = 0; n < 22; n++) { ctx.rotate(Math.PI * 2 / 22); ctx.fillStyle = n % 2 ? '#5a6066' : '#3a3f44'; ctx.beginPath(); ctx.moveTo(4, -3); ctx.quadraticCurveTo(34, -14, 62, -4); ctx.lineTo(62, 6); ctx.quadraticCurveTo(34, -2, 4, 5); ctx.fill(); }
+  const fanMap = new THREE.CanvasTexture(blades);
+  fanMap.colorSpace = THREE.SRGBColorSpace;
+  const fan = new THREE.Mesh(new THREE.CircleGeometry(radius * 0.88, 28), new THREE.MeshStandardMaterial({ map: fanMap, roughness: 0.4, metalness: 0.6 }));
+  fan.position.set(x, y, z + length / 2 - radius * 0.35);
+  const hub = new THREE.Mesh(new THREE.ConeGeometry(radius * 0.26, radius * 0.6, 14), plain(0xc9ccd0, 0.2, { metalness: 0.9 }));
+  hub.rotation.x = Math.PI / 2;
+  hub.position.set(x, y, z + length / 2 - radius * 0.1);
+  const throat = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.9, radius * 0.9, radius * 0.5, 22, 1, true), plain(0x2a2d30, 0.5, { side: THREE.BackSide }));
+  throat.rotation.x = Math.PI / 2;
+  throat.position.set(x, y, z + length / 2 - radius * 0.2);
+  const lip = new THREE.Mesh(new THREE.TorusGeometry(radius * 0.94, radius * 0.09, 8, 24), plain(0xc9ccd0, 0.2, { metalness: 0.9 }));
   lip.position.set(x, y, z + length / 2);
-  plane.add(shell, mouth, lip);
+  // ...and at the back, the hot end: a scorched pipe with a cone in the middle of it.
+  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.72, radius * 0.6, length * 0.22, 20, 1, true), plain(0x4a4640, 0.45, { metalness: 0.7, side: THREE.DoubleSide }));
+  pipe.rotation.x = Math.PI / 2;
+  pipe.position.set(x, y, z - length / 2 - length * 0.08);
+  const plug = new THREE.Mesh(new THREE.ConeGeometry(radius * 0.34, length * 0.3, 14), plain(0x35322e, 0.5, { metalness: 0.7 }));
+  plug.rotation.x = -Math.PI / 2;
+  plug.position.set(x, y, z - length / 2 - length * 0.12);
+  plane.add(shell, fan, hub, throat, lip, pipe, plug);
 }
 const glass = () => plain(0x16222e, 0.08, { metalness: 0.7 });
 
 // A four-seat propeller plane with the wing on top, held up by struts.
-function makePropPlane(colour) {
+export function makePropPlane(colour) {
   const plane = new THREE.Group(), white = plain(0xf4f4f0, 0.4), trim = plain(colour, 0.4);
   const body = fuselage([[3.6, 0], [3.5, 0.28], [3.0, 0.52], [1.6, 0.66], [0.2, 0.66], [-1.2, 0.5], [-3.0, 0.24], [-4.1, 0.1], [-4.2, 0]], { stripe: `#${new THREE.Color(colour).getHexString()}`, windows: null });
   body.position.y = 1.35;
@@ -105,6 +185,22 @@ function makePropPlane(colour) {
   const screen = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.5, 1.5), glass());                      // the cabin windows, all round
   screen.position.set(0, 1.86, 0.95);
   plane.add(screen);
+  for (const [fx, fz] of [[-0.535, 1.7], [0.535, 1.7], [-0.535, 0.95], [0.535, 0.95], [-0.535, 0.2], [0.535, 0.2], [0, 1.705]]) { // ...in their frames: a post at each corner and between the doors
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.54, 0.05), white);
+    post.position.set(fx, 1.86, fz);
+    plane.add(post);
+  }
+  const cowl = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.46, 0.5, 18), trim);                    // the engine cowling, with its two air intakes
+  cowl.rotation.x = Math.PI / 2; cowl.position.set(0, 1.35, 3.42); cowl.castShadow = true;
+  plane.add(cowl);
+  for (const side of [-1, 1]) { const intake = new THREE.Mesh(new THREE.CircleGeometry(0.085, 12), plain(0x0c0d0f, 0.6)); intake.position.set(side * 0.17, 1.42, 3.675); plane.add(intake); }
+  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.4, 8), plain(0x4a4640, 0.5, { metalness: 0.7 }));
+  pipe.rotation.x = 1.2; pipe.position.set(0.28, 0.82, 2.9);
+  plane.add(pipe);
+  const aerial = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.012, 0.5, 6), plain(0x17181a, 0.5));
+  aerial.position.set(0, 2.5, -0.3); aerial.rotation.x = -0.35;
+  plane.add(aerial);
+  navLights(plane, { left: [5.42, 2.26, 0.9], right: [-5.42, 2.26, 0.9], tail: [0, 1.6, -4.25], top: [0, 3.08, -3.85] });
   const roof = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.1, 1.9), white);
   roof.position.set(0, 2.14, 0.8);
   plane.add(roof);
@@ -128,7 +224,18 @@ function makePropPlane(colour) {
   plane.add(tail);
   const prop = new THREE.Group();
   prop.position.set(0, 1.35, 3.68);
-  prop.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.1, 0.05), plain(0x17181a, 0.5)));
+  for (const end of [-1, 1]) { // two blades, broad in the middle and twisted, with yellow tips so that you can see them turning
+    const blade = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.085, 1.0, 8), plain(0x17181a, 0.4, { metalness: 0.3 }));
+    blade.scale.z = 0.28; blade.position.y = end * 0.55; blade.rotation.y = end * 0.4; if (end < 0) blade.rotation.z = Math.PI;
+    prop.add(blade);
+    const tip = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.03), plain(0xf2c21e, 0.5));
+    tip.position.y = end * 1.02; tip.rotation.y = end * 0.4;
+    prop.add(tip);
+  }
+  const blur = new THREE.Mesh(new THREE.CircleGeometry(1.08, 28), new THREE.MeshBasicMaterial({ color: 0x8a8f96, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide })); // at speed it is a shimmering disc
+  blur.position.set(0, 1.35, 3.69);
+  plane.add(blur);
+  prop.userData.blur = blur;
   const spinner = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.4, 12), plain(0xc9ccd0, 0.2, { metalness: 0.9 }));
   spinner.rotation.x = Math.PI / 2;
   spinner.position.z = 0.12;
@@ -137,6 +244,7 @@ function makePropPlane(colour) {
   wheelLeg(plane, 0, 2.6, 0.5, 0.2);
   wheelLeg(plane, -1.1, 0.3, 0.5, 0.24);
   wheelLeg(plane, 1.1, 0.3, 0.5, 0.24);
+  for (const side of [-1, 1]) { const spat = new THREE.Mesh(new THREE.SphereGeometry(0.3, 14, 10), trim); spat.scale.set(0.55, 0.85, 1.6); spat.position.set(side * 1.1, 0.34, 0.24); spat.castShadow = true; plane.add(spat); } // streamlined covers over the main wheels
   return { group: plane, props: [prop] };
 }
 // A small private jet: swept wings low on the body, two engines at the back, and a T-shaped tail.
@@ -176,6 +284,9 @@ function makeJet(colour) {
   wheelLeg(plane, 0, 5.2, 0.6, 0.22);
   wheelLeg(plane, -1.5, -0.4, 0.6, 0.28);
   wheelLeg(plane, 1.5, -0.4, 0.6, 0.28);
+  for (const [fx, fy, fz, turn] of [[0, 2.4, 5.78, 0], [-0.46, 2.38, 5.72, 0.42], [0.46, 2.38, 5.72, -0.42]]) { const bar = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.42, 0.035), plain(0x2a2d30, 0.5)); bar.position.set(fx, fy, fz); bar.rotation.x = -0.9; bar.rotation.y = turn; plane.add(bar); } // the bars between the cockpit windows
+  for (const az of [1.5, -2.2]) { const aerial = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.26, 0.14), plain(0xf4f4f0, 0.4)); aerial.position.set(0, 2.75, az); plane.add(aerial); }
+  navLights(plane, { left: [6.62, 1.42, -1.7], right: [-6.62, 1.42, -1.7], tail: [0, 2.0, -7.3], top: [0, 4.84, -7.2] });
   return { group: plane, props: [] };
 }
 // A twin-engined airliner, 36 metres long.
@@ -208,6 +319,11 @@ function makeAirliner(colour) {
   const tailplane = wingPair([[0, 1.8], [5.6, -1.6], [5.6, -2.8], [0, -1.6]], 0.24, white);
   tailplane.position.set(0, 4.4, -15.2);
   plane.add(tailplane);
+  for (let pane = -2; pane <= 2; pane++) { const bar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.66, 0.06), plain(0x2a2d30, 0.5)); bar.position.set(pane * 0.46 + 0.23 * Math.sign(pane || 1) * (pane ? 0 : 0), 4.5, 16.03); bar.rotation.x = -0.75; plane.add(bar); } // the cockpit: a row of panes, not one sheet
+  for (const side of [-1, 1]) for (const out of [3.4, 8.2, 12.4]) { const fairing = new THREE.Mesh(new THREE.SphereGeometry(0.34, 12, 8), white); fairing.scale.set(0.7, 0.8, 5.2); fairing.position.set(side * out, 2.72, 1.5 - out * 0.56 - 1.6); fairing.castShadow = true; plane.add(fairing); } // the long pods under each wing that the flaps run out on
+  for (const az of [8, 2, -5]) { const aerial = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.5, 0.3), white); aerial.position.set(0, 5.7, az); plane.add(aerial); }
+  const apu = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 0.3, 12), plain(0x35322e, 0.5, { metalness: 0.7 })); apu.rotation.x = Math.PI / 2; apu.position.set(0, 3.6, -18.15); plane.add(apu);
+  navLights(plane, { left: [16.05, 4.75, -5.3], right: [-16.05, 4.75, -5.3], tail: [0, 3.9, -18.2], top: [0, 5.62, 4] }, 0.14);
   return plane;
 }
 
@@ -1236,8 +1352,8 @@ export function createAirport(scene) {
 // Put a plane back where it is kept, as new.
 export function resetPlane(plane) {
   plane.group.position.copy(plane.home);
-  plane.group.rotation.set(0, 0, 0);
-  Object.assign(plane, { heading: 0, speed: 0, steer: 0, throttle: 0, vy: 0, pitch: 0, roll: 0 });
+  plane.group.rotation.set(0, plane.homeHeading ?? 0, 0);
+  Object.assign(plane, { heading: plane.homeHeading ?? 0, speed: 0, steer: 0, throttle: 0, vy: 0, pitch: 0, roll: 0 });
 }
 
 const probe = new THREE.Vector3(), pushed = new THREE.Vector3();
@@ -1291,11 +1407,44 @@ export function updatePlane(plane, input, dt, halfMap) {
   plane.pitch += ((nowAirborne ? THREE.MathUtils.clamp(Math.atan2(plane.vy, Math.max(plane.speed, 8)), -0.5, 0.5) : canFly && pull > 0 ? 0.14 : 0) - plane.pitch) * Math.min(1, 4 * dt);
   plane.roll += ((nowAirborne ? -plane.steer * 0.6 : 0) - plane.roll) * Math.min(1, 4 * dt);
   plane.group.rotation.set(-plane.pitch, plane.heading, plane.roll);
-  for (const prop of plane.props) prop.rotation.z += (6 + plane.throttle * 50) * dt;
+  for (const prop of plane.props) { prop.rotation.z += (6 + plane.throttle * 50) * dt; if (prop.userData.blur) { prop.userData.blur.material.opacity = Math.min(0.4, plane.throttle * 0.55); for (const blade of prop.children) if (blade.geometry?.type !== 'ConeGeometry') blade.visible = plane.throttle < 0.7; } } // (flat out, the blades vanish into the blur)
+  // Coming in to land: is the ground close, and is it coming up? (And is it coming up too fast?)
+  const height = position.y - ground, landing = nowAirborne && plane.vy < -0.8 && height < 48;
+  plane.height = height;
+  plane.approach = landing ? (plane.vy < -8.5 ? 'hard' : 'gentle') : null;
+  const touched = airborne && !nowAirborne && !ended;
   if (plane.engine) {
-    const now = plane.engine.context.currentTime;
+    const { context, wind, windTone } = plane.engine, now = context.currentTime;
     plane.engine.tone.frequency.setTargetAtTime(70 + plane.throttle * 110 + plane.speed * 0.6, now, 0.15);
     plane.engine.volume.gain.setTargetAtTime(0.06 + plane.throttle * 0.06, now, 0.15);
+    // The air going past: nothing on the ground, a rising shoooosh as the speed builds, a roar flat out. It swells and
+    // falls a little all the time, the way wind does, and it is louder up in the open sky than down on the runway.
+    if (wind) {
+      const rush = Math.min(1, plane.speed / (plane.top * 0.85)), swell = 0.86 + 0.14 * Math.sin(now * 1.3) * Math.sin(now * 0.47 + 1);
+      wind.gain.setTargetAtTime(rush ** 1.6 * (nowAirborne ? 0.3 : 0.14) * swell, now, 0.3);
+      windTone.frequency.setTargetAtTime(320 + plane.speed * 13, now, 0.3);
+      windTone.Q.setTargetAtTime(0.6 + rush * 1.2, now, 0.4);
+    }
+    // The ground-warning: beep, beep, beep. Three at a time, and the lower he is the sooner they come round again;
+    // higher and faster still if he is dropping too hard.
+    const beep = (at, pitch, loud) => { const note = context.createOscillator(), level = context.createGain(); note.type = 'square'; note.frequency.value = pitch; level.gain.setValueAtTime(0.0001, at); level.gain.linearRampToValueAtTime(loud, at + 0.008); level.gain.setValueAtTime(loud, at + 0.07); level.gain.linearRampToValueAtTime(0.0001, at + 0.09); note.connect(level).connect(context.destination); note.start(at); note.stop(at + 0.1); };
+    plane.beepIn = (plane.beepIn ?? 0) - dt;
+    if (landing && plane.beepIn <= 0) {
+      const hard = plane.approach === 'hard';
+      for (let n = 0; n < 3; n++) beep(now + n * (hard ? 0.1 : 0.14), hard ? 1560 : 1040, hard ? 0.07 : 0.045);
+      plane.beepIn = hard ? 0.42 : 0.55 + height / 48 * 1.3;
+    }
+    if (touched) { // wheels on the runway: a chirp of rubber, and a thump
+      const squeal = context.createBufferSource(), band = context.createBiquadFilter(), level = context.createGain();
+      squeal.buffer = plane.engine.hiss; band.type = 'bandpass'; band.frequency.value = 2100; band.Q.value = 6;
+      const firm = Math.min(1, 0.35 + Math.abs(sinking) / 9);
+      level.gain.setValueAtTime(0.16 * firm, now); level.gain.exponentialRampToValueAtTime(0.0008, now + 0.3);
+      squeal.connect(band).connect(level).connect(context.destination); squeal.start(now); squeal.stop(now + 0.32);
+      const thump = context.createOscillator(), down = context.createGain();
+      thump.frequency.setValueAtTime(90, now); thump.frequency.exponentialRampToValueAtTime(40, now + 0.14);
+      down.gain.setValueAtTime(0.25 * firm, now); down.gain.exponentialRampToValueAtTime(0.0008, now + 0.2);
+      thump.connect(down).connect(context.destination); thump.start(now); thump.stop(now + 0.22);
+    }
   }
   return ended;
 }

@@ -151,6 +151,20 @@ export function createGasStation(scene, x, z) {
     thing(m.dark, 0.35, 0.75, 0.35, ix, 3.0);               // bin between the pumps
   }
 
+  // --- One more pump, at the end of the forecourt: this one is electric, for scooters ---
+  {
+    const cx = 8.6, cz = 3.0, volt = new THREE.MeshStandardMaterial({ color: 0x1f6fd0, roughness: 0.5 }), lit = new THREE.MeshBasicMaterial({ color: 0x3fff8a });
+    put(m.kerb, 1.4, 0.16, 1.6, cx, 0.08, cz);
+    put(m.white, 0.5, 1.5, 0.34, cx, 0.91, cz);                                   // a slim white post
+    put(volt, 0.52, 0.42, 0.36, cx, 1.86, cz);                                    // with a blue head
+    put(sign('ELECTRIC', 'SCOOTER CHARGING', '#1f6fd0', '#ffffff', 256, 96), 0.03, 0.34, 0.3, cx - 0.275, 1.86, cz);
+    put(m.screen, 0.02, 0.2, 0.22, cx - 0.262, 1.36, cz);
+    put(lit, 0.03, 0.05, 0.05, cx - 0.262, 1.14, cz + 0.08);                      // a green light: ready
+    put(m.dark, 0.04, 0.9, 0.04, cx - 0.3, 0.75, cz - 0.1);                       // its cable, with a plug on the end
+    put(m.dark, 0.07, 0.1, 0.07, cx - 0.3, 0.3, cz - 0.1);
+    for (const end of [-0.62, 0.62]) { put(m.yellow, 0.16, 0.7, 0.16, cx, 0.35, cz + end); solid(cx, cz + end, 0.2, 0.2, 0.7); }
+    solid(cx, cz, 0.5, 0.36, 2.1);
+  }
   // --- Pay kiosk at the back: a tiny shop you can walk into ---
   const KIOSK = 3.1;
   const clear = new THREE.MeshStandardMaterial({ color: 0xbfe0e6, roughness: 0.05, metalness: 0.2, transparent: true, opacity: 0.22, depthWrite: false });
@@ -274,7 +288,7 @@ export function createGasStation(scene, x, z) {
     boxes.setColorAt(i, tint.set(item.color));
   });
   station.add(boxes);
-  station.userData = { door, doorSpot: new THREE.Vector3(x, 0, z - 4.9), open: 0 };
+  station.userData = { door, doorSpot: new THREE.Vector3(x, 0, z - 4.9), open: 0, pumps: [[-3.5, 2.3], [-3.5, 3.7], [3.5, 2.3], [3.5, 3.7]].map(([px, pz]) => ({ x: x + px, z: z + pz })), charger: { x: x + 8.6, z: z + 3.0 } };
   // Outside the kiosk: ice box, propane cage, air machine, newspaper box.
   thing(m.white, 1.5, 1.05, 0.7, -2.9, -4.4);
   put(sign('ICE', null, '#f4f3ee', '#2f6fb5', 256, 128), 1.0, 0.5, 0.02, -2.9, 0.58, -4.04);

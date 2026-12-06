@@ -97,7 +97,7 @@ export function buildCar(renderer, style, colour) {
   }
   const s = STYLES[style];
   const shiny = (color, roughness, metalness, intensity = 0.7) => new THREE.MeshStandardMaterial({ color, roughness, metalness, envMap: reflections, envMapIntensity: intensity });
-  const paint = new THREE.MeshPhysicalMaterial({ color: colour, roughness: 0.34, metalness: 0.45, clearcoat: 1, clearcoatRoughness: 0.04, envMap: reflections, envMapIntensity: 1.2 }), chrome = shiny(0xdfe2e4, 0.12, 1, 1.1), glass = Object.assign(shiny(0x1a262c, 0.05, 0.6, 1.2), { transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide }); // (lightly tinted: you can see who is inside)
+  const paint = new THREE.MeshPhysicalMaterial({ color: colour, roughness: 0.34, metalness: 0.45, clearcoat: 1, clearcoatRoughness: 0.07, envMap: reflections, envMapIntensity: 0.95 }), chrome = shiny(0xdfe2e4, 0.12, 1, 1.1), glass = Object.assign(shiny(0x1a262c, 0.05, 0.6, 1.2), { transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide }); // (lightly tinted: you can see who is inside)
   const black = new THREE.MeshStandardMaterial({ color: 0x151617, roughness: 0.85 });
   const rubber = new THREE.MeshStandardMaterial({ color: 0x1b1b1c, roughness: 0.95 }), alloy = shiny(0x34373c, 0.35, 0.85);
   const lamp = new THREE.MeshBasicMaterial({ color: 0xfff6d8 }), tail = new THREE.MeshBasicMaterial({ color: 0xd0201a });

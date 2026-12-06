@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createPlayer, updatePlayer, crouchDrop, knockDown, sitPlayer, SIT_DROP, HIP_HEIGHT } from './player.js';
-import { PALETTE, createSky, createComposer } from './look.js';
+import { PALETTE, createSky, createComposer, createEnvironment } from './look.js';
 import { createGrass, updateGrass, daylight, clearings } from './grass.js';
 import { addDirt } from './terrain.js';
 import { createHouse, updateHouse, toggleFridge, nearFridge, swayPalms, nearPalm } from './house.js';
@@ -36,15 +36,16 @@ import { createCuba } from './cuba.js';
 import { createPrison, updatePrison, PRISON_PLAN } from './prison.js';
 import { createArcade, createArcadeGames } from './arcade.js';
 import { createSkatePark, buildBoard } from './skate.js';
+import { createArmyBase, FORT } from './army.js';
 import { createClothesShop, OUTFITS, ACCESSORIES, dyeSuit, makeAccessory } from './clothes.js';
 import { buildSolids, pushOutSolids, pushOutPerson, pushOutCar, showSolids, solids } from './solid.js';
-import { planBatches, buildBatches, watchBatches, batchCount, makePlaces, updatePlaces, placesAwake } from './batch.js';
+import { planBatches, buildBatches, watchBatches, batchCount, makePlaces, updatePlaces, placesAwake, updateCells, cellsAwake } from './batch.js';
 import { createFootball, updateFootball } from './football.js';
 import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
 import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind, sea as seaNow, swellAt, pushOut } from './world.js';
 import { createGun, updateGun, fireGun, createDisplayGun, setWeapon, emitSmoke, emitBloodMist, emitSteam } from './gun.js';
-import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug, arrestNpc, scareNpc } from './npc.js';
+import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug, arrestNpc, scareNpc, stepOut } from './npc.js';
 
 const MAP_SIZE = 2800;    // playable area, metres along each side (big enough to reach the city)
 const GROUND_SIZE = 3200; // the grass carries on past the edge so the horizon looks endless
@@ -74,11 +75,13 @@ const sun = new THREE.DirectionalLight(PALETTE.sunLight, 3.0);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.radius = 3.2; // soft-edged shadows, as they are on a hazy day by the sea
-sun.shadow.camera.left = -30;
-sun.shadow.camera.right = 30;
-sun.shadow.camera.top = 30;
-sun.shadow.camera.bottom = -30;
-sun.shadow.camera.far = 150;
+sun.shadow.camera.left = -42; // (shadows now reach half as far again from where he stands)
+sun.shadow.camera.right = 42;
+sun.shadow.camera.top = 42;
+sun.shadow.camera.bottom = -42;
+sun.shadow.camera.far = 175;
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.035;
 scene.add(sun, sun.target);
 
 const sky = createSky(SUN_OFFSET);
@@ -837,10 +840,17 @@ function updateDaylight(dt) {
   // The sun's light: nearly white at noon, golden in the afternoon, deep orange as it sets; the moon's is blue.
   sun.color.lerpColors(SKY.light[0], SKY.light[1], bright).lerp(SKY.noon, THREE.MathUtils.smoothstep(height, 0.6, 1) * 0.6).lerp(SKY.duskLight, dusk * 0.85);
   sun.intensity = (0.3 + 2.7 * bright) * (1 - 0.45 * storm) * (1 - 0.2 * dusk);
-  skyLight.intensity = 0.28 + 1.42 * bright;
+  skyLight.intensity = (0.28 + 1.42 * bright) * 0.8; // (a little less than before: the sky's own picture now lights everything as well, see below)
   skyLight.color.lerpColors(SKY.shade[0], SKY.shade[1], bright).lerp(SKY.shadeDusk, dusk * 0.6);
   skyLight.groundColor.lerpColors(SKY.bounce[0], SKY.bounce[1], bright);
   daylight.value = 0.14 + 0.86 * bright;
+  // The sky lights and is mirrored in everything, and its picture is redrawn as the day goes round.
+  setEnvironment(Math.round(hourNow * 2) + ':' + Math.round(storm * 4), u.top.value, u.mid.value, u.horizon.value, skyLight.groundColor, u.sunDir.value, bright);
+  scene.environmentIntensity = (0.1 + 0.4 * bright) * (1 - 0.4 * storm);
+  bloom.strength = 0.06 + 0.4 * (1 - bright); bloom.threshold = 1.7 - 0.85 * (1 - bright); // (by day almost nothing glows; at night lamps, neon and lit windows do)                                 // lights glow more against the dark
+  // Eyes adjust: out of the sun and into a room, or as night comes on, the picture brightens a little, slowly.
+  const wantExposure = ceilingAt(player.group.position) < Infinity ? 1.2 : 0.95 + 0.25 * (1 - bright);
+  renderer.toneMappingExposure += (wantExposure - renderer.toneMappingExposure) * Math.min(1, dt * 1.1);
 
   const minutes = Math.floor((hourNow % 1) * 60);
   clockEl.textContent = `Day ${day} · ${String(Math.floor(hourNow)).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
@@ -2426,10 +2436,12 @@ function updateRoads(dt) {
   }
 }
 function roadPrompts() {
+  if (fillSpot()) { const at = fillSpot(); usePrompt.textContent = at === 'charge' ? `Scooter charging  ·  press 1 for a full charge, G$ ${CHARGE_PRICE}` : `Gator Gas  ·  1: quarter tank G$ 10  ·  2: half tank G$ 20  ·  3: full tank G$ 30`; usePrompt.style.display = 'block'; return; }
   if (trip?.ferry) { usePrompt.textContent = 'On the ferry to Miami. Enjoy the crossing.'; usePrompt.style.display = 'block'; return; }
   if (atThreads() && !wearOpen && !chatOpen) { usePrompt.textContent = 'Press E to look at the clothes and accessories'; usePrompt.style.display = 'block'; return; }
   if (arcadeSpot() >= 0 && !arcadeGames.playing && !chatOpen) { usePrompt.textContent = `Press E to play ${arcadeHall.cabinets[arcadeSpot()].name}  ·  G$ ${ARCADE_PRICE}`; usePrompt.style.display = 'block'; return; }
   if (ferryDesk() && !chatOpen) { usePrompt.textContent = `Press E to take the ferry to Miami  ·  G$ ${FERRY_FARE}`; usePrompt.style.display = 'block'; return; }
+  if (cab?.phase === 'riding') { usePrompt.textContent = cab.stopping ? 'The taxi is pulling over...' : `In a taxi to ${cab.stop.name}  ·  press F to get out here`; usePrompt.style.display = 'block'; return; }
   if (trip) { usePrompt.textContent = trip.tour ? 'Sightseeing over Miami. Sit back and look out of the window.' : `Flying to ${trip.to.name}. Sit back.`; usePrompt.style.display = 'block'; return; }
   if (atDoctor() && !chatOpen) { const fee = doctorBill(), doc = atDoctor(); usePrompt.textContent = fee ? `Press E to be treated by ${doc.name} (${doc.jm ? jd(fee * JM_RATE) : gs(fee)})` : `Press E for a check-up with ${doc.name}`; usePrompt.style.display = 'block'; return; }
   if (fxOpen && !islandAtm()) setFx(false);
@@ -2473,6 +2485,10 @@ function keepSolid() {
   if (!solidReady) {
     solidReady = true;
     const movers = new Set([player.group, cabCar.group, ambulance, streetCar, pursuit.car, airport.shuttle.group, airport.ferry.group, ...vehicles.map((one) => one.group), ...traffic.map((one) => one.group), ...islandTraffic.map((one) => one.group)]);
+    { // Surfaces seen at a slant (a road running away from you, a wall you are walking beside) stay sharp instead of smearing.
+      const most = Math.min(8, renderer.capabilities.getMaxAnisotropy()), done = new Set();
+      scene.traverse((part) => { for (const material of part.material ? [part.material].flat() : []) for (const name of ['map', 'bumpMap', 'roughnessMap', 'emissiveMap']) { const picture = material[name]; if (picture && !done.has(picture) && picture.anisotropy < most) { picture.anisotropy = most; picture.needsUpdate = true; done.add(picture); } } });
+    }
     const count = buildSolids(scene, movers);
     moversKept = movers;
     if (testView.get('batch') !== 'off') { weldPlan = planBatches(scene, movers); weldAt = performance.now() + 4000; } // (welded a few seconds from now: see below)
@@ -4119,6 +4135,7 @@ function drawPhone() {
       <div style="flex:1;padding:6px 4px;border-radius:9px;background:#7a1a12;text-align:center;font-size:12px"><b style="font-size:14px">A</b> · Ambulance</div>
       <div style="flex:1;padding:6px 4px;border-radius:9px;background:#1c3f8a;text-align:center;font-size:12px"><b style="font-size:14px">C</b> · Police</div>
       <div style="flex:1;padding:6px 4px;border-radius:9px;background:#b58a12;text-align:center;font-size:12px"><b style="font-size:14px">Y</b> · Taxi</div>
+      <div style="flex:1;padding:6px 4px;border-radius:9px;background:#1a7a4a;text-align:center;font-size:12px"><b style="font-size:14px">R</b> · Rent</div>
     </div>
     <div style="font-size:18px;font-weight:bold;margin:8px 0 6px">Friends</div>${list}
     <div style="min-height:70px;margin-top:10px;padding:8px;background:#1b1f27;border-radius:10px;color:#ffe9a0">${phoneNote}</div>
@@ -4130,6 +4147,7 @@ function setPhone(open) {
   phoneEl.style.display = open ? 'block' : 'none';
   call = null;
   taxiMenu = null;
+  rentMenu = null;
   if (open) { phoneNote = ''; sfx('click'); drawPhone(); }
 }
 const PHONE_LINES = ['Hey! Good to hear from you.', 'I am at the beach. Come down some time.', 'Did you hear? Somebody cracked the vault at Gator Bank.', 'Stay away from the Sharks. Bad news.',
@@ -4210,6 +4228,8 @@ function phoneKey(code) {
   if (call && code === 'KeyH') { sfx('click'); return hangUp('Call ended.'); }
   if (call?.report) { if (code === 'Digit1' || code === 'Digit2') policeChoice(code === 'Digit1' ? 'wanted' : 'arrest'); return; }
   if (taxiMenu) { const pick = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8'].indexOf(code); if (pick >= 0 && taxiMenu[pick]) orderTaxi(taxiMenu[pick]); else if (code === 'KeyH' || code === 'KeyY') { taxiMenu = null; phoneNote = ''; drawPhone(); } return; }
+  if (rentMenu) { const pick = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8'].indexOf(code); if (pick >= 0 && rentMenu === 'mine') { if (pick === 0) endRental(); } else if (pick >= 0 && rentMenu[pick]) rentIt(rentMenu[pick]); else if (code === 'KeyH' || code === 'KeyR') { rentMenu = null; phoneNote = ''; drawPhone(); } return; }
+  if (!call && code === 'KeyR') return rentApp();
   if (!call && code === 'KeyY') return taxiApp();
   if (!call && code === 'KeyA') return callAmbulance();
   if (!call && code === 'KeyC') return callPolice();
@@ -4380,6 +4400,7 @@ function updateTaxi(dt) {
       cab.phase = 'riding';
       cab.route = taxiRoute(cabCar.group.position, cab.stop);
       cab.speed = 0;
+      cab.whole = Math.max(1, Math.hypot(cab.stop.x - here.x, cab.stop.z - here.z)); // (how far the whole ride is, for working out the fare if he gets out early)
       player.group.visible = false;
       gun.equipped = false;
       sfx('door');
@@ -4400,7 +4421,27 @@ function updateTaxi(dt) {
       for (const other of traffic) if (other.active && other.dir === way) { const along = (other.group.position.x - spot.x) * way; if (along > 0 && along - 6 < room) room = Math.max(0, along - 6); }
       want = Math.min(want, room * 1.3);
     }
+    if (testView.has('leavecab') && (cab.rode = (cab.rode || 0) + dt) > 4) cab.stopping = true; // ?leavecab gets out after four seconds, for checking
+    if (cab.stopping) want = 0;                                 // he has asked to be let out: it brakes to a stop
     cab.speed += THREE.MathUtils.clamp(want - cab.speed, -16 * dt, 7 * dt);
+    if (cab.stopping && cab.speed < 0.4) { // stopped: out he gets on the kerb side, paying for as far as he came
+      const gone = 1 - Math.min(1, Math.hypot(cab.stop.x - spot.x, cab.stop.z - spot.z) / cab.whole), fare = Math.max(2, Math.round(cab.fare * gone));
+      if (money >= fare) money -= fare; else { bank = Math.max(0, bank - (fare - money)); money = 0; }
+      const side = car.rotation.y + Math.PI / 2;
+      { // onto the pavement if there is one beside the cab; otherwise whichever side is dry land
+        const sides = [-1, 1].map((way) => { here.set(spot.x + Math.sin(side) * 2.3 * way, 0, spot.z + Math.cos(side) * 2.3 * way); return { way, wet: waterDepthAt(here) > 0.3, high: floorAt(here) }; }).sort((a, b) => (a.wet - b.wet) || (b.high - a.high));
+        here.set(spot.x + Math.sin(side) * 2.3 * sides[0].way, 0, spot.z + Math.cos(side) * 2.3 * sides[0].way);
+      }
+      here.y = floorAt(here);
+      player.group.visible = true;
+      if (npcs.makeSitter) seatPeople(cabCar, 1, [], () => npcs.makeSitter(4));
+      sfx('door'); sfx('coin');
+      showMoney(); persist();
+      toast(`You get out early. "That is G$ ${fare}." The taxi drives off.`);
+      cab.phase = 'leaving';
+      setTimeout(() => driveOff(cabCar.group, () => { cab = null; }), 900);
+      return;
+    }
     const step = Math.min(left, cab.speed * dt);
     spot.x += Math.sin(car.rotation.y) * step; spot.z += Math.cos(car.rotation.y) * step;
     spot.y = Math.max(0, floorAt(spot)) + 0.03;
@@ -4466,6 +4507,53 @@ function updateScooters() {
   }
 }
 
+// --- Fort Gator, the army air base ------------------------------------------------------------------------------
+// South of the city, down its own road from the main road (it turns off between the buildings near the west end of
+// Miami). Inside the wire: barracks, headquarters, hangars, a runway, and two fighter jets and a scout plane that can
+// be flown (F, like any other plane). It is a restricted area: walk in and you are warned; stay, and the army calls
+// the police.
+const army = createArmyBase(scene, renderer);
+// Armed soldiers stand at a checkpoint half-way down the road, and at the gate. Come toward them and they shout
+// at you to stop. Carry on past the checkpoint, or get inside the wire any other way, and they open fire, and the
+// police are called. So you can get in, and fly off in a fighter if you are quick; but not without a fight.
+let armyAlert = 0, armyWarned = -99, armyShot = 0;
+function updateArmy(dt) {
+  const here = player.group.position;
+  if (Math.abs(here.x - 330) > 500 || Math.abs(here.z + 340) > 500) { armyAlert = 0; return; }
+  army.update(dt);
+  const guards = (npcs.cashiers || []).filter((one) => one.spot?.rifle && one.dead <= 0);
+  for (const guard of guards) if (guard.flash) guard.flash.visible = guard.flashFor > 0 && (guard.flashFor -= dt) > 0;
+  if (jailed > 0 || downed || trip) { armyAlert = 0; return; }
+  const onRoad = Math.abs(here.x - FORT.gateX) < 34 && here.z < -112 && here.z > FORT.north, inside = here.x > FORT.west && here.x < FORT.east && here.z > FORT.south && here.z < FORT.north && here.y < 40;
+  const past = inside || (onRoad && here.z < army.checkpointZ - 3);
+  // Coming down the road: the warning.
+  if (onRoad && !past && armyAlert <= 0 && gameTime - armyWarned > 4.5 && guards.length) {
+    if (gameTime - armyWarned > 20) sfx('megaphone');
+    armyWarned = gameTime;
+    const nearest = guards.reduce((best, one) => (Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z) < Math.hypot(best.group.position.x - here.x, best.group.position.z - here.z) ? one : best));
+    speak(nearest, any(['STOP! Army checkpoint. Turn round, or we shoot!', 'HALT! One more step and we open fire!', 'That is far enough! Go back, or we shoot!', 'STOP right there! This road is closed!']), 4);
+  }
+  // Past the checkpoint, or inside the wire: they shoot, and it is a crime.
+  if (past && guards.length) {
+    if (armyAlert <= 0) { commitCrime(3); sfx('megaphone'); toast(inside ? 'You are inside Fort Gator. The soldiers open fire, and the police are called.' : 'You have run the army checkpoint. The soldiers open fire, and the police are called.'); }
+    armyAlert = 14;
+  }
+  if (armyAlert <= 0) return;
+  armyAlert -= dt;
+  for (const guard of guards) { // every soldier who can see him turns to face him
+    const dx = here.x - guard.group.position.x, dz = here.z - guard.group.position.z;
+    if (Math.hypot(dx, dz) < 90) guard.group.rotation.y = Math.atan2(dx, dz);
+  }
+  if ((armyShot -= dt) > 0) return;
+  const inRange = guards.filter((one) => Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z) < 75);
+  if (!inRange.length) { armyShot = 0.5; return; }
+  armyShot = 0.45 + Math.random() * 0.6;
+  const shooter = any(inRange), far = Math.hypot(shooter.group.position.x - here.x, shooter.group.position.z - here.z);
+  shooter.flashFor = 0.07;
+  sfx('shot');
+  const cover = driving ? (truck.plane ? 0.25 : 0.45) : 0.8;                                       // harder to hit in a car, harder still in a plane on the move
+  if (Math.random() < Math.max(0.08, 1.05 - far / 70) * cover) { hurtPlayer(driving ? 5 : 9); if (Math.random() < 0.3) speak(shooter, any(['Intruder! Open fire!', 'Stop him!', 'He is heading for the hangars!', 'Do not let him reach the planes!']), 2.5); }
+}
 // --- The skate park ---------------------------------------------------------------------------------------------
 // On the plaza by the basketball court. Boards lie about: F steps onto one. W pushes off, A and D carve, Space
 // drags a foot to stop. The half pipe is a real slope: roll in and gravity carries you down and up the far wall,
@@ -4487,6 +4575,151 @@ function rideSlope(board, dt) {
   board.speed += Math.sign(board.speed) * Math.min(Math.abs(board.speed), (1.2 + Math.abs(board.speed) * 0.2) * dt); // (wheels on smooth ply roll freer than tyres on a road)
   at.y = here;                                                                                     // the wheels stay on the wood
   board.group.rotation.x = -Math.atan(rise);
+}
+// --- Gas ---------------------------------------------------------------------------------------------------------
+// Every car, 4x4, taxi and motorbike burns gas while it is being driven. A full tank is thirty minutes of real
+// driving. Gator Gas on Palm Ave sells it at the pumps: drive up to one and press 1, 2 or 3. A quarter tank is
+// G$ 10 and is good for fifteen minutes, a half is G$ 20 for twenty-five, and a full tank is G$ 30 for the thirty.
+// Scooters are electric: they run for thirty minutes on a charge, and the blue pump at the end of the forecourt
+// charges one for G$ 10. Run dry and it will not go until it is filled. (Planes, boats and skateboards are left out.)
+const TANK = 30, LEVELS = [[15, 10, 'a quarter tank'], [25, 20, 'half a tank'], [30, 30, 'a full tank']], CHARGE_PRICE = 10;
+const usesFuel = (one) => !!one && !one.plane && !one.board && !one.ferry;
+const fuelOf = (one) => (one.fuel ??= one === homeTruck ? TANK : one.scooter ? 12 + Math.random() * 18 : 9 + Math.random() * 21); // (whatever was left in it by whoever parked it)
+const runsDry = (one) => usesFuel(one) && fuelOf(one) <= 0;
+const tankShare = (minutes) => (minutes <= 15 ? minutes / 15 * 0.25 : minutes <= 25 ? 0.25 + (minutes - 15) / 10 * 0.25 : 0.5 + (minutes - 25) / 5 * 0.5); // how full the gauge reads
+function fuelGauge(one) {
+  const share = tankShare(Math.max(0, fuelOf(one))), bars = Math.ceil(share * 8 - 0.001);
+  return `${one.scooter ? '🔋' : '⛽'} ${'█'.repeat(bars)}${'░'.repeat(8 - bars)}${share <= 0 ? ' EMPTY' : share < 0.13 ? ' LOW' : ''}`;
+}
+function burnFuel(one, dt) {
+  if (!driving || !usesFuel(one)) return;
+  const had = fuelOf(one);
+  if (had <= 0) { if (!one.toldDry) { one.toldDry = true; sfx('error'); toast(one.scooter ? 'The battery is flat. It needs charging at Gator Gas on Palm Ave.' : `The ${one.name} is out of gas. It will not go until it is filled at Gator Gas on Palm Ave.`); } return; }
+  if (Math.abs(one.speed) > 0.6) one.fuel = Math.max(0, had - dt / 60);          // (only while it is actually moving)
+  if (one.fuel < 3 && had >= 3) toast(one.scooter ? 'The battery is nearly flat.' : 'The gas is nearly gone. Gator Gas is on Palm Ave.');
+}
+// At a pump, in something that takes gas and standing still? Or at the charger, on (or beside) a scooter?
+function fillSpot() {
+  if (!driving || !usesFuel(truck) || Math.abs(truck.speed) > 1.5) return null;
+  const at = truck.group.position, by = (spot, reach) => Math.hypot(at.x - spot.x, at.z - spot.z) < reach;
+  if (truck.scooter) return by(gasStation.userData.charger, 3.2) ? 'charge' : null;
+  return gasStation.userData.pumps.some((pump) => by(pump, 4.6)) ? 'gas' : null;
+}
+function fillUp(choice) {
+  const at = fillSpot(), have = fuelOf(truck);
+  if (at === 'charge') {
+    if (choice !== 0) return;
+    if (have > TANK - 1) return toast('The battery is full already.');
+    if (money < CHARGE_PRICE) return sfx('error'), toast(`A charge is G$ ${CHARGE_PRICE}. You only have G$ ${money} on you.`);
+    money -= CHARGE_PRICE; truck.fuel = TANK; truck.toldDry = false;
+    sfx('buy'); showMoney(); persist();
+    return toast(`You plug the scooter in. A full charge: thirty minutes of riding. G$ ${CHARGE_PRICE}.`);
+  }
+  const [minutes, price, name] = LEVELS[choice];
+  if (have >= minutes - 0.2) return toast(`There is already more than ${name} in it.`);
+  if (money < price) return sfx('error'), toast(`That is G$ ${price}. You only have G$ ${money} on you.`);
+  money -= price; truck.fuel = minutes; truck.toldDry = false;
+  sfx('buy'); showMoney(); persist();
+  toast(`You fill up to ${name}: about ${minutes} minutes of driving. G$ ${price}.`);
+}
+window.addEventListener('keydown', (event) => { // 1, 2 and 3 at a pump buy gas (and do nothing else while he is there)
+  const choice = ['Digit1', 'Digit2', 'Digit3'].indexOf(event.code);
+  if (choice < 0 || !fillSpot() || chatOpen) return;
+  event.stopImmediatePropagation();
+  fillUp(choice);
+}, true);
+// --- Gator Go: hiring scooters and cars from the phone ---------------------------------------------------------
+// R on the phone lists what there is to hire nearby (every scooter, and about half of the cars parked along the
+// streets), how far off each is and which way. Pick one and it is yours: a green beam stands over it until you reach
+// it. It is charged by the minute on the game's clock, from the moment you hire it until you end the hire on the
+// phone: G$ 1 a minute for a scooter, about G$ 3 for the good cars. Bring it back dented and you pay what the garage
+// would charge to knock the dents out.
+let rental = null, rentMenu = null;
+const rentRate = (one) => (one.scooter ? 1 : one.voice === 'sports' ? 4 : one.voice === 'muscle' || one.voice === 'convertible' ? 3 : 2);
+const clockMinutes = () => day * 1440 + hourNow * 60;
+const rentEl = overlay('display:none;left:18px;top:176px;font-size:13px;color:#eafff0;background:rgba(20,70,44,0.85);padding:5px 10px;border-radius:8px');
+const rentBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 60, 14, 1, true), new THREE.MeshBasicMaterial({ color: 0x3fff8a, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+rentBeam.visible = false;
+rentBeam.userData.everywhere = true;
+scene.add(rentBeam);
+function markRentals() { // which vehicles can be hired: all the scooters, and every other parked car
+  let n = 0;
+  for (const one of vehicles) { if (one.scooter) one.rent = 1; else if (one.start && !one.own && !one.plane && !one.army && n++ % 2 === 0) one.rent = rentRate(one); }
+}
+function rentApp() {
+  sfx('click');
+  if (rental) {
+    const dents = Math.max(0, (rental.car.dents || 0) - rental.dents);
+    rentMenu = 'mine';
+    phoneNote = `<div style="font-size:11px;color:#8fe0a8;margin-bottom:4px">GATOR GO · your hire</div><b>${rental.car.name}</b> · G$ ${rental.rate} a minute<br>So far: <b>G$ ${rental.paid}</b>${dents ? ` · ${dents} new dent${dents > 1 ? 's' : ''}: <b>G$ ${dents * DENT_PRICE}</b> to pay` : ''}<div style="margin-top:6px"><b style="color:#5fc8f0">1</b> End the hire here</div><div style="font-size:11px;opacity:0.7;margin-top:4px">H to go back</div>`;
+    return drawPhone();
+  }
+  const here = player.group.position;
+  rentMenu = vehicles.filter((one) => one.rent && one.group.visible && !one.stolen && Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z) < 900 && (one.group.position.x > 1500) === (here.x > 1500))
+    .sort((a, b) => Math.hypot(a.group.position.x - here.x, a.group.position.z - here.z) - Math.hypot(b.group.position.x - here.x, b.group.position.z - here.z)).slice(0, 7);
+  const way = (one) => { const dx = one.group.position.x - here.x, dz = one.group.position.z - here.z, far = Math.hypot(dx, dz); return `${Math.round(far)} m ${far < 6 ? 'right here' : ['east', 'north-east', 'north', 'north-west', 'west', 'south-west', 'south', 'south-east'][Math.round(Math.atan2(dz, dx) / (Math.PI / 4) + 8) % 8]}`; };
+  phoneNote = '<div style="font-size:11px;color:#8fe0a8;margin-bottom:4px">GATOR GO · to hire near you</div>' + (rentMenu.length ? rentMenu.map((one, i) => `<div style="display:flex;gap:8px;margin:2px 0"><b style="color:#5fc8f0">${i + 1}</b><span style="flex:1">${one.scooter ? '🛴' : '🚗'} ${one.name}<br><small style="opacity:0.75">${way(one)}</small></span><span>G$ ${one.rent}/min</span></div>`).join('') : 'Nothing to hire near here.')
+    + '<div style="font-size:11px;opacity:0.7;margin-top:4px">Press a number to hire · H to cancel<br>Dents are charged at garage prices.</div>';
+  drawPhone();
+}
+function rentIt(one) {
+  rentMenu = null;
+  if (money + bank < one.rent * 3) { sfx('error'); phoneNote = '<b>Gator Go:</b> "Your card was declined."'; return drawPhone(); }
+rental = { car: one, rate: one.rent, since: clockMinutes(), paid: 0, dents: one.dents || 0, coming: true };
+  one.stolen = false;
+  sfx('buy');
+  // Somebody from Gator Go brings it to him: sat at the wheel of a car, or stood on a scooter. They pull up beside
+  // him, get out, and walk off; and only then does the meter start.
+  const spot = kerbSpot(player.group.position, player.group.rotation.y, 3.4);
+  if (one.block) one.block.height = 0;                                          // (nothing is parked where it was any more)
+  one.speed = 0;
+  if (one.scooter) { if (npcs.makeStander && !one.courier) { one.courier = npcs.makeStander(); one.courier.position.set(0, 0.17, -0.08); one.group.add(one.courier); } }
+  else if (npcs.makeSitter) seatPeople(one, 1, [], () => npcs.makeSitter(1 + Math.floor(Math.random() * 20)));
+  driveIn(one.group, spot.at, spot.heading, () => {
+    if (rental?.car !== one) return;
+    rental.coming = false; rental.since = clockMinutes();
+    one.heading = spot.heading; one.speed = 0;
+    if (one.courier) { one.group.remove(one.courier); one.courier = null; }
+    if (!one.scooter) { clearPeople(one); carDoor(one).userData.swing = 0.9; }
+    const at = one.group.position, who = stepOut(npcs, at.x + Math.cos(spot.heading) * 1.7, at.z - Math.sin(spot.heading) * 1.7, spot.heading + Math.PI / 2);
+    if (who) speak(who, one.scooter ? 'Your scooter. All charged.' : 'Here is your car. Mind the paint.', 3.5);
+    sfx(one.scooter ? 'click' : 'door');
+    toast(`Your ${one.name} is here. The driver gets out and leaves it with you. The meter starts now.`);
+  });
+  phoneNote = `<b>Gator Go:</b> "Somebody is bringing the ${one.name} to you now: stay where you are. It is G$ ${one.rent} a minute from when it arrives. End the hire on this app when you are done."`;
+  drawPhone();
+}
+function endRental(reason) {
+  if (!rental) return;
+  if (driving && truck === rental.car && !reason) { sfx('error'); phoneNote = '<b>Gator Go:</b> "Stop and get out before you end the hire."'; return drawPhone(); }
+  const dents = Math.max(0, (rental.car.dents || 0) - rental.dents), repair = dents * DENT_PRICE, name = rental.car.name;
+  if (rental.coming) { const one = rental.car; stopArrival(one.group); one.heading = one.group.rotation.y; if (one.courier) { one.group.remove(one.courier); one.courier = null; } if (!one.scooter) clearPeople(one); } // (cancelled on the way: it is left where it has got to)
+  if (repair) { if (money >= repair) money -= repair; else { bank = Math.max(0, bank - (repair - money)); money = 0; } }
+  const total = rental.paid + repair;
+  rental = null; rentMenu = null;
+  rentBeam.visible = false;
+  showMoney(); persist();
+  sfx('coin');
+  const said = reason || `Hire ended. The ${name} cost you G$ ${total}${repair ? `: G$ ${total - repair} for the time and G$ ${repair} for ${dents} dent${dents > 1 ? 's' : ''}` : ''}.`;
+  phoneNote = `<b>Gator Go:</b> "${said}"`;
+  if (phoneOpen) drawPhone(); else toast(said);
+}
+function updateRental() {
+  rentEl.style.display = rental ? 'block' : 'none';
+  if (!rental) return;
+  if (rental.coming) { rental.since = clockMinutes(); rentEl.textContent = `HIRED · ${rental.car.name} · on its way to you`; rentBeam.visible = true; rentBeam.position.set(rental.car.group.position.x, rental.car.group.position.y + 30, rental.car.group.position.z); return; }
+  // The meter: so much for every minute that has gone by on the clock, out of his pocket and then out of the bank.
+  const owed = Math.floor(clockMinutes() - rental.since) * rental.rate, due = owed - rental.paid;
+  if (due > 0) {
+    if (money + bank < due) return endRental(`Your money has run out, so the hire of the ${rental.car.name} has ended. Leave it where it is.`);
+    if (money >= due) money -= due; else { bank -= due - money; money = 0; }
+    rental.paid = owed;
+    showMoney();
+  }
+  const dents = Math.max(0, (rental.car.dents || 0) - rental.dents), inIt = driving && truck === rental.car;
+  rentEl.textContent = `HIRED · ${rental.car.name} · G$ ${rental.rate}/min · G$ ${rental.paid} so far${dents ? ` · ${dents} dent${dents > 1 ? 's' : ''} G$ ${dents * DENT_PRICE}` : ''} · P then R to end`;
+  rentBeam.visible = !inIt && Math.hypot(rental.car.group.position.x - player.group.position.x, rental.car.group.position.z - player.group.position.z) > 14; // a green beam stands over it when he has wandered off from it
+  if (!inIt) rentBeam.position.set(rental.car.group.position.x, rental.car.group.position.y + 30, rental.car.group.position.z);
 }
 // --- Emergency calls ------------------------------------------------------------------------------------
 // A for an ambulance: they ask where you are, you tell them (T, and type it), and a few seconds later one
@@ -4808,10 +5041,11 @@ if (new URLSearchParams(location.search).has('gator')) { // ?gator puts one on t
 const truckStart = (new URLSearchParams(location.search).get('truckat') || '677,-11.5,1.5708').split(',').map(Number); // ?truckat=x,z,heading
 const homeTruck = Object.assign(createTruck(scene, renderer, truckStart[0], truckStart[1], truckStart[2]), { name: 'truck', own: true });
 // Other people's cars, parked about the place. They drive like the truck, but taking one is theft.
-const vehicles = [homeTruck, ...createCars(scene, renderer), ...airport.planes, ...cuba.cars];
+const vehicles = [homeTruck, ...createCars(scene, renderer), ...airport.planes, ...cuba.cars, ...army.planes, ...army.jeeps];
 for (const one of vehicles) one.start = { x: one.group.position.x, y: one.group.position.y, z: one.group.position.z, heading: one.heading ?? one.group.rotation.y }; // where each one lives
 addScooters();
 addBoards();
+markRentals();
 // The patrol cars outside both police stations can be taken too.
 for (const station of [policeStation, miamiPD]) for (const { car, block } of station.userData.cars) {
   scene.attach(car); // lift it out of the station so it can drive away
@@ -4953,7 +5187,7 @@ function updateBoarding(dt) {
 }
 function toggleDriving() {
   const here = player.group.position;
-  if (cab?.phase === 'riding') return; // a passenger stays in his seat
+  if (cab?.phase === 'riding') { if (!cab.stopping) { cab.stopping = true; sfx('click'); toast('"Here? Right you are." The driver pulls over.'); } return; } // F: stop the cab, I am getting out
   if (trip) return; // a passenger stays in his seat
   if (!driving && !boating) jackTraffic();
   if (!driving && !boating) jackIsland();                   // a car stopped in the road can be taken off its driver
@@ -4995,12 +5229,14 @@ function toggleDriving() {
   } else if (boarding) {
     return; // already half-way in
   } else if (player.downTime < 0 && Math.hypot(here.x - there.x, here.z - there.z) < 3.4) {
+    if (rental?.coming && rental.car === truck) return;                       // (it has not pulled up yet)
+    if (truck.scooter && rental?.car !== truck) { sfx('error'); return toast(`This scooter is locked. Hire it on your phone: P, then R. It is G$ ${truck.rent} a minute.`); }
     gun.equipped = false;
     if (truck.block) truck.block.height = 0; // nothing is parked there any more
     // A car has a door: he goes to it, opens it, gets in, and pulls it shut. (Planes and motorbikes he just climbs onto.)
     if (truck.plane || truck.bike || testView.has('drive') || testView.has('steal') || testView.has('plane')) { driving = true; setEngine(truck, true); player.group.visible = false; }
     else boarding = { car: truck, time: 0, from: here.clone(), turned: player.group.rotation.y };
-    if (!truck.own && !truck.stolen) { // somebody else's car
+    if (!truck.own && !truck.stolen && rental?.car !== truck) { // somebody else's car (one he has hired is his to drive)
       truck.stolen = true;
       commitCrime();
       toast(`You steal the ${truck.name}! The police are on their way.`);
@@ -5291,10 +5527,12 @@ function updateCamera() {
   camera.lookAt(lookAt);
   holdCamera(p);
   updateBlobs();
+  if (testView.get('cells') !== 'off') { camera.updateMatrixWorld(); updateCells(camera); } // (whatever is out of view is put away: see batch.js)
 }
 
 // --- Picture: vintage film grade --------------------------------------------
-const { composer, vintage } = createComposer(renderer, scene, camera);
+const { composer, vintage, bloom } = createComposer(renderer, scene, camera);
+const setEnvironment = createEnvironment(renderer, scene);
 
 // --- Resize + loop ----------------------------------------------------------
 window.addEventListener('resize', () => {
@@ -5319,6 +5557,7 @@ const npcs = createNpcs(scene, MAP_SIZE / 2, testView.has('npc') ? new THREE.Vec
    cuba.barman, ...cuba.people,                                    // the barman on the plaza in Cuba
    ...airport.builders,                            // the two builders in Kingston
    airport.police.officer, ...airport.police.prisoners, // Kingston's desk sergeant and the four prisoners in its cells
+   ...army.soldiers,                               // the soldiers at Fort Gator
    clothesShop.keeper,                             // Coco, behind the counter at Threads
    prison.cook, prison.guard, ...INMATES,          // the prison's cook, a guard and seven inmates
    ...idlers,                                      // people sitting on benches, on their phones, waiting with shopping
@@ -5546,6 +5785,7 @@ function step(dt) {
   crosshair.style.display = gun.equipped && !driving && !boating ? 'block' : 'none';
 
   if (testView.has('drive') && !driving && player.bones) toggleDriving(); // ?drive starts at the wheel with the pedal down
+  if (testView.has('rent') && !updateRental.tried && player.bones) { updateRental.tried = true; setPhone(true); rentApp(); if (testView.get('rent') !== 'menu') rentIt(rentMenu[Number(testView.get('rent')) || 0]); } // ?rent=0 hires the nearest thing
   if (testView.has('arcade') && !playArcade.tested && player.bones) { playArcade.tested = true; arcadeGames.start(Number(testView.get('arcade')) || 0); (testView.get('keys') || '').split(',').filter(Boolean).forEach((code, i) => setTimeout(() => { window.dispatchEvent(new KeyboardEvent('keydown', { code })); window.dispatchEvent(new KeyboardEvent('keyup', { code })); }, 600 + i * 500)); } // ?arcade=1 starts the second machine's game
   if (testView.has('ferry') && !trip && !boardFerry.tested && player.bones) { boardFerry.tested = true; boardFerry(); } // ?ferry buys a ticket and sails
   if (testView.has('sail') && !boating && player.bones) { boating = lake.boats[0]; } // ?sail starts in a boat with the throttle open
@@ -5580,6 +5820,10 @@ function step(dt) {
     else if (truck.plane) {
       // Flying: W and S work the throttle, A and D turn, Shift pulls the nose up, C pushes it down, Space brakes on the ground.
       const ended = updatePlane(truck, { throttle: testView.has('plane') ? 1 : input.z, steer: -input.x, up: input.sprint || testView.has('climb'), down: input.crouch, handbrake: input.jump }, dt, MAP_SIZE / 2);
+      // Coming in to land: the first time on each approach, a word about what the beeping means; and a shout if he is dropping like a stone.
+      if (truck.approach && !truck.toldApproach) { truck.toldApproach = true; toast('Coming in to land. BEEP · BEEP · BEEP: the lower you are, the faster it comes. Ease off the throttle and let her down gently.'); }
+      if (!truck.approach && (truck.height > 60 || truck.height < 0.1)) truck.toldApproach = false;
+      if (truck.approach === 'hard' && gameTime - (truck.toldHard ?? -9) > 3.5) { truck.toldHard = gameTime; toast('TOO FAST! PULL UP! (hold Shift)'); }
       if (ended && !downed) {
         const wreck = truck;
         sfx('crash');
@@ -5587,7 +5831,8 @@ function step(dt) {
         hurtPlayer(9999);
         setTimeout(() => resetPlane(wreck), 1400); // a new one is wheeled out
       }
-    } else updateTruck(truck, { throttle: testView.has('drive') ? 1 : input.z, steer: -input.x, handbrake: input.jump }, dt, MAP_SIZE / 2);
+    } else updateTruck(truck, { throttle: runsDry(truck) ? 0 : testView.has('drive') ? 1 : input.z, steer: -input.x, handbrake: input.jump }, dt, MAP_SIZE / 2);
+    burnFuel(truck, dt);
     if (driving && truck.board) rideSlope(truck, dt);
     if (driving) player.group.position.copy(truck.group.position); // the rest of the world follows the truck (unless a flight has just let him off)
     if (driving && truck.ferry) { // a ferry passenger stands out on the fore deck
@@ -5617,7 +5862,19 @@ function step(dt) {
       cam.yaw += turn * Math.min(1, 2.5 * dt);
     }
     // Anyone in the way gets run over.
-    if (Math.abs(truck.speed) > 3 && !(truck.plane && truck.group.position.y > 1.5)) {
+    if ((Math.abs(truck.speed) > 3 || truck.bump > 3) && !(truck.plane && truck.group.position.y > 1.5)) {
+      // ...and that goes for the people who stand in one place too: shopkeepers out on the pavement, people waiting
+      // on benches or looking at their phones, soldiers, police officers at their posts.
+      const way = Math.sign(truck.speed || 1) * 1.6, noseX = truck.group.position.x + Math.sin(truck.heading) * way, noseZ = truck.group.position.z + Math.cos(truck.heading) * way;
+      for (const one of npcs.cashiers || []) {
+        if (one.dead > 0 || one.spot?.swimmer || Math.abs(one.group.position.y - truck.group.position.y) > 1.5) continue;
+        if (Math.hypot(one.group.position.x - noseX, one.group.position.z - noseZ) < 2.0) { one.dead = 120; one.fall = 0; sfx('thud'); commitCrime(); headsTurn(); }
+      }
+      for (const cop of npcs.officers || []) {
+        if (cop.state === 'dead' || Math.hypot(cop.group.position.x - noseX, cop.group.position.z - noseZ) > 1.7) continue;
+        for (let blow = 0; blow < 3; blow++) hitNpc(cop, truck.group.position);
+        commitCrime(2);
+      }
       for (const npc of npcs) {
         if (npc.state === 'dead') continue;
         const ahead = Math.sign(truck.speed) * 1.6;
@@ -5643,7 +5900,7 @@ function step(dt) {
     keepSolid();
   }
   speedo.style.display = driving || boating ? 'block' : 'none';
-  if (driving || boating) speedo.textContent = `${Math.round(Math.abs((boating || truck).speed) * 2.237)} mph` + (driving && truck.plane ? ` · ${Math.round(truck.group.position.y * 3.28)} ft · throttle ${Math.round(truck.throttle * 100)}%` : '') + (driving && truck.dents ? ` · ${truck.dents} dent${truck.dents > 1 ? 's' : ''}` : '');
+  if (driving || boating) speedo.textContent = (driving && usesFuel(truck) ? fuelGauge(truck) + '  ·  ' : '') + `${Math.round(Math.abs((boating || truck).speed) * 2.237)} mph` + (driving && truck.plane ? ` · ${Math.round(truck.group.position.y * 3.28)} ft · throttle ${Math.round(truck.throttle * 100)}%` : '') + (driving && truck.dents ? ` · ${truck.dents} dent${truck.dents > 1 ? 's' : ''}` : '');
   updateHouse(house, player.group.position, dt);
   updateIguanas(iguanas, player.group.position, dt);
   // Walking over a dead iguana picks it up.
@@ -5812,8 +6069,10 @@ function step(dt) {
   updateIllness(dt);
   updateSmuggle();
   notePlace(dt);
+  updateRental();
+  updateArmy(dt);
   updatePlaces(scene, player.group.position); // (the mainland, Jamaica and Cuba are each put away while he is far from them)
-  if (testView.has('batch') && Math.floor(gameTime / 4) !== updatePlaces.told) { updatePlaces.told = Math.floor(gameTime / 4); console.log(`TEST places awake: ${placesAwake()} · welds ${batchCount()} · scene ${scene.children.length}`); }
+  if (testView.has('batch') && Math.floor(gameTime / 4) !== updatePlaces.told) { updatePlaces.told = Math.floor(gameTime / 4); console.log(`TEST places awake: ${placesAwake()} · welds ${batchCount()} · scene ${scene.children.length} · neighbourhoods in view ${cellsAwake()}`); }
   if (Math.abs(player.group.position.x - 887) < 160 && Math.abs(player.group.position.z - 26) < 160) skatePark.update(dt, npcs.makeStander);
   updateWardrobe();
   updatePrisonLife(dt);

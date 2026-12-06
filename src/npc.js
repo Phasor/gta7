@@ -115,7 +115,8 @@ function recolour(material, degrees) {
   const image = material.map?.image;
   if (!degrees || !image) return material;
   // Whole outfits in one colour: a prisoner's orange overalls, a lifeguard's red kit, and the four people in the vault job.
-  const dyeHue = { prison: 0.07, lifeguard: 0.995, zora: 0.78, spike: 0.34, baron: 0.99, joe: 0.12, doctor: 0.55 }[degrees];
+  const dyeHue = { prison: 0.07, lifeguard: 0.995, zora: 0.78, spike: 0.34, baron: 0.99, joe: 0.12, doctor: 0.55, army: 0.21 }[degrees];
+  const fatigues = degrees === 'army'; // (olive drab: dull and dark)
   const whiteCoat = degrees === 'doctor';
   const cacheKey = material.uuid + ':' + degrees; // repainting is slow, so each outfit is only made once
   if (recoloured.has(cacheKey)) return recoloured.get(cacheKey);
@@ -131,7 +132,7 @@ function recolour(material, degrees) {
     colour.setRGB(d[i] / 255, d[i + 1] / 255, d[i + 2] / 255).getHSL(hsl);
     const skinOrHair = hsl.h < 0.14 || hsl.h > 0.97;
     if (skinOrHair && hsl.s >= 0.08) continue;
-    if (dyeHue !== undefined) colour.setHSL(dyeHue, whiteCoat ? 0.06 : 0.95, whiteCoat ? 0.62 + hsl.l * 0.32 : 0.3 + hsl.l * 0.35);
+    if (dyeHue !== undefined) colour.setHSL(dyeHue, whiteCoat ? 0.06 : fatigues ? 0.4 : 0.95, whiteCoat ? 0.62 + hsl.l * 0.32 : fatigues ? 0.14 + hsl.l * 0.3 : 0.3 + hsl.l * 0.35);
     else if (hsl.s >= 0.08) colour.setHSL((hsl.h + degrees / 360) % 1, hsl.s, hsl.l); // coloured cloth: new colour
     else colour.multiply(dye);                                                   // white or grey cloth: dyed
     d[i] = colour.r * 255; d[i + 1] = colour.g * 255; d[i + 2] = colour.b * 255;
@@ -474,6 +475,20 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       if (cashierSpot.uniform) addUniform(model); // the police desk officer
       else model.traverse((part) => { if (part.isMesh) part.material = recolour(part.material, cashierSpot.dye || (cashierSpot.prisoner ? 'prison' : cashierSpot.lifeguard ? 'lifeguard' : cashierSpot.drinker ? [40, 150, 300][(cashierSpot.x | 0) % 3] : 330)); });
       if (cashierSpot.skin) model.traverse((part) => { if (part.isMesh) part.material = reskin(part.material, cashierSpot.skin); });
+      if (cashierSpot.rifle) { // a rifle, carried in the right hand with its muzzle toward the ground
+        const gun = new THREE.Group(), black = new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.5, metalness: 0.4 }), wood = new THREE.MeshStandardMaterial({ color: 0x5a3f26, roughness: 0.7 });
+        const piece = (material, w, h, d, x, y, z) => { const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material); mesh.position.set(x, y, z); mesh.castShadow = true; gun.add(mesh); return mesh; };
+        piece(black, 0.045, 0.5, 0.06, 0, 0.3, 0);          // the body and the barrel
+        piece(black, 0.025, 0.3, 0.025, 0, 0.68, 0.005);
+        piece(wood, 0.04, 0.28, 0.075, 0, -0.06, -0.01);    // the stock
+        piece(black, 0.035, 0.05, 0.16, 0, 0.26, 0.09);     // the magazine
+        const flash = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd86a }));
+        flash.position.set(0, 0.88, 0.005); flash.scale.set(1, 1.8, 1); flash.visible = false;
+        gun.add(flash);
+        gun.position.set(0, 0.06, 0.04);
+        model.getObjectByName('RightHand')?.add(gun);
+        model.userData.flash = flash;
+      }
       if (cashierSpot.phone) { // a phone in the right hand
         const phone = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.14, 0.012), new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.3, emissive: 0x3a6a8a, emissiveIntensity: 0.6 }));
         phone.position.set(0, 0.1, 0.04);
@@ -511,8 +526,8 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
         cashier: true, spot: cashierSpot, home: group.position.clone(), facing: cashierSpot.facing, handsUp: 0, choke: 0, chokeTime: 0, dead: 0, fall: 0,
         meek: !cashierSpot.uniform && !cashierSpot.prisoner && !cashierSpot.special, // shop staff put their hands up at the sight of a gun
         cb: { neck: bones[0], head: bones[1], armL: bones[2], armR: bones[3], foreL: bones[4], foreR: bones[5], spine: bones[6] },
-        face, stander, parts: { neck: bones[0], head: bones[1], armL: bones[2], armR: bones[3], foreL: bones[4], foreR: bones[5], chest: bones[6] } });
-      if (!cashierSpot.swimmer && !cashierSpot.runner && !cashierSpot.inmate) addObstacle(cashierSpot.x - 0.3, cashierSpot.x + 0.3, cashierSpot.z - 0.3, cashierSpot.z + 0.3, group.position.y + 2.1, cashierSpot.y ? group.position.y - 0.3 : undefined);
+        flash: model.userData.flash || null, face, stander, parts: { neck: bones[0], head: bones[1], armL: bones[2], armR: bones[3], foreL: bones[4], foreR: bones[5], chest: bones[6] } });
+      if (!cashierSpot.swimmer && !cashierSpot.runner && !cashierSpot.inmate) npcs.cashiers[npcs.cashiers.length - 1].block = addObstacle(cashierSpot.x - 0.3, cashierSpot.x + 0.3, cashierSpot.z - 0.3, cashierSpot.z + 0.3, group.position.y + 2.1, cashierSpot.y ? group.position.y - 0.3 : undefined);
     }
 
     npcs.officers = [];
@@ -862,6 +877,7 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
   // The cashier: stands still, and his head follows the player round the shop.
   for (const cashier of npcs.cashiers || []) {
     // Shop staff who are out of sight are neither drawn nor moved.
+    if (cashier.block) { cashier.blockHigh ??= cashier.block.height; cashier.block.height = cashier.dead > 0 ? 0 : cashier.blockHigh; } // (once they are down, they are no longer in the way)
     cashier.group.visible = inSight(view, cashier.group.position, 110);
     if (!cashier.group.visible && npcs.grip?.victim !== cashier && !cashier.runTo) continue; // (a lifeguard on a rescue keeps going, seen or not)
     cashier.bones.forEach((bone, i) => bone.quaternion.copy(cashier.clean[i])); // undo last frame's head turn
@@ -1491,6 +1507,33 @@ function joinCrowd(npc, view) {
     npc.group.rotation.y = lane.area ? Math.random() * Math.PI * 2 : lane.along === 'x' ? npc.dir * Math.PI / 2 : (npc.dir > 0 ? 0 : Math.PI);
     return;
   }
+}
+// Somebody gets out of a car at (x, z): one of the crowd who is not on the street just now (or the one furthest off),
+// stood up there, who then walks away to the nearest pavement like anybody else.
+export function stepOut(npcs, x, z, facing = 0) {
+  let who = null, best = -1;
+  for (const npc of npcs) {
+    if (!npc.stream || npc.still || npc.chat || npc.cross) continue;
+    if (!npc.away && npc.state !== 'idle' && npc.state !== 'walk') continue;
+    const far = npc.away ? 1e9 : Math.hypot(npc.group.position.x - x, npc.group.position.z - z);
+    if (far > best && far > 50) { best = far; who = npc; }
+  }
+  if (!who) return null;
+  let lane = ISLAND_AREA;
+  if (x < 2300) { // the nearest pavement
+    let off = Infinity;
+    for (const one of LANES) { const t = one.along === 'x' ? x : z, gap = Math.abs((one.along === 'x' ? z : x) - one.at) + Math.max(0, one.from - t, t - one.to); if (gap < off) { off = gap; lane = one; } }
+  }
+  setSkin(who, !!lane.island);
+  who.tilt.rotation.set(0, 0, 0);
+  who.tilt.position.y = 0;
+  if (who.deathPose) { for (const { bone, from } of who.deathPose) bone.quaternion.copy(from); who.deathPose = null; }
+  Object.assign(who, { health: who.maxHealth ?? HEALTH, state: 'idle', timer: 1.1, fall: 0, away: false, first: false, lane, nextLane: null,
+    dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false, cross: null });
+  who.group.position.set(x, 0, z);
+  who.group.rotation.y = facing;
+  who.group.visible = true;
+  return who;
 }
 // Walk on along the pavement: usually the same way, sometimes back, now and then across the road.
 function stroll(npc, straightBack = false) {

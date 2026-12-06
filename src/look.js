@@ -5,6 +5,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
 export const PALETTE = {
   skyTop: 0x2c5d94,      // deep afternoon blue
@@ -186,8 +187,41 @@ export function createComposer(renderer, scene, camera) {
   });
   const composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
+  // Glow: anything brighter than white (a lamp, a lit window, neon, the sun glinting off chrome) spills a little
+  // light round itself, the way it does in a camera or an eye. Worked out at half size, so it costs little.
+  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.08, 0.45, 1.6); // (only what is far brighter than white glows: lamps and neon, not paintwork in the sun)
+  composer.addPass(bloom);
   composer.addPass(new OutputPass());
   const vintage = new ShaderPass(VintageShader);
   composer.addPass(vintage);
-  return { composer, vintage };
+  return { composer, vintage, bloom };
+}
+
+// --- The light of the sky, on everything -------------------------------------------------------------------------
+// Out of doors nothing is lit by the sun alone: the whole sky shines on it, and anything smooth shows the sky in its
+// surface. This makes a picture of the sky all round (the colours it has at this time of day, the ground below, a
+// bright patch where the sun is) and hands it to every material in the game to be lit by and to reflect. Paint, metal,
+// glass, wet roads and water all pick it up, and it changes through the day.
+export function createEnvironment(renderer, scene) {
+  const pmrem = new THREE.PMREMGenerator(renderer), canvas = document.createElement('canvas');
+  canvas.width = 256; canvas.height = 128;
+  const ctx = canvas.getContext('2d'), picture = new THREE.CanvasTexture(canvas);
+  picture.mapping = THREE.EquirectangularReflectionMapping;
+  picture.colorSpace = THREE.SRGBColorSpace;
+  let was = null, held = null;
+  return (key, top, mid, horizon, ground, sunDir, bright) => {
+    if (key === was) return;
+    was = key;
+    const W = 256, H = 128, sky = ctx.createLinearGradient(0, 0, 0, H), earth = new THREE.Color().copy(ground).multiplyScalar(0.55 + 0.25 * bright);
+    sky.addColorStop(0, top.getStyle()); sky.addColorStop(0.36, mid.getStyle()); sky.addColorStop(0.5, horizon.getStyle());
+    sky.addColorStop(0.52, earth.getStyle()); sky.addColorStop(1, earth.clone().multiplyScalar(0.6).getStyle());
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+    const sx = (Math.atan2(sunDir.z, sunDir.x) / (Math.PI * 2) + 0.5) * W, sy = (0.5 - Math.asin(Math.max(-1, Math.min(1, sunDir.y))) / Math.PI) * H;
+    for (const shift of [-W, 0, W]) { const glow = ctx.createRadialGradient(sx + shift, sy, 0, sx + shift, sy, 46); glow.addColorStop(0, `rgba(255,250,235,${0.35 + 0.6 * bright})`); glow.addColorStop(0.2, `rgba(255,235,200,${0.3 * bright})`); glow.addColorStop(1, 'rgba(255,235,200,0)'); ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H * 0.52); }
+    picture.needsUpdate = true;
+    const made = pmrem.fromEquirectangular(picture);
+    scene.environment = made.texture;
+    held?.dispose();
+    held = made;
+  };
 }

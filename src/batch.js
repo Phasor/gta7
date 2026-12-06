@@ -126,6 +126,7 @@ export function makePlaces(scene, skip) {
   const box = new THREE.Box3(), size = new THREE.Vector3();
   places = PLACES.map((place) => { const group = new THREE.Group(); group.name = place.name; scene.add(group); return { ...place, group, awake: true }; });
   let moved = 0;
+  const boxes = new Map(); // how much room each thing takes up, for sorting them into neighbourhoods afterwards
   for (const top of [...scene.children]) {
     if (skip.has(top) || !top.visible || top.isCamera || places.some((place) => place.group === top) || top.userData.everywhere) continue;
     let alive = false;
@@ -142,10 +143,59 @@ export function makePlaces(scene, skip) {
     const fixture = top.userData.batch || steady.has(top) || lamp;
     if (!fixture && !(place.generous && (top.isMesh || top.isGroup) && top.frustumCulled !== false && !top.material?.isShaderMaterial)) continue;
     place.group.add(top);
+    if (!lamp) boxes.set(top, box.clone());
     moved++;
   }
+  makeCells(boxes);
   return moved;
 }
+// --- Neighbourhoods that are put away while he is not looking at them ---------------------------------------------
+// Each place is cut into squares, sixty metres a side, and everything standing in a square is gathered together.
+// A square that is out of view (behind him, or off to the side beyond the edge of the picture) is taken out: not
+// drawn, not shadowed, not even looked at. It is put back, the same frame, the moment the view swings toward it, with
+// room to spare all round the edge of the picture, so it is never seen arriving. Squares close to him always stay,
+// because things behind him can still throw a shadow into view.
+// (The lamps inside buildings are kept out of this: a lamp coming and going would make the whole picture stutter.)
+const SQUARE = 60, ALWAYS = 135, cells = [];
+function makeCells(boxes) {
+  const spot = new THREE.Vector3(), size = new THREE.Vector3();
+  for (const place of places) {
+    const lamps = [];
+    for (const top of place.group.children) top.traverse((one) => { if (one !== top && (one.isPointLight || one.isSpotLight)) lamps.push(one); });
+    for (const lamp of lamps) place.group.attach(lamp);                        // (a lamp keeps its spot, but now belongs to the place, not to its building)
+    const squares = new Map();
+    for (const top of [...place.group.children]) {
+      const box = boxes.get(top);
+      if (!box) continue;
+      box.getSize(size);
+      if (Math.max(size.x, size.z) > 150) continue;                            // roads, plazas, the ground itself: always there
+      box.getCenter(spot);
+      const key = Math.floor(spot.x / SQUARE) + ':' + Math.floor(spot.z / SQUARE);
+      let cell = squares.get(key);
+      if (!cell) { cell = { group: new THREE.Group(), place, box: new THREE.Box3(), awake: true, centre: new THREE.Vector3(), reach: 0 }; squares.set(key, cell); cells.push(cell); }
+      cell.box.union(box);
+      cell.group.add(top);
+    }
+    for (const cell of squares.values()) { cell.box.getCenter(cell.centre); cell.reach = cell.box.getSize(size).length() / 2; place.group.add(cell.group); }
+  }
+}
+const eye = new THREE.Vector3(), gaze = new THREE.Vector3(), toward = new THREE.Vector3();
+export function updateCells(camera) {
+  if (!cells.length) return;
+  camera.getWorldPosition(eye);
+  camera.getWorldDirection(gaze);
+  const up = Math.tan(camera.fov * Math.PI / 360), across = up * camera.aspect, edge = Math.atan(Math.hypot(up, across)) + 0.5; // the corner of the picture, and half a radian to spare
+  for (const cell of cells) {
+    if (!cell.place.awake) continue;
+    const far = toward.subVectors(cell.centre, eye).length();
+    const seen = far < ALWAYS + cell.reach || Math.acos(Math.max(-1, Math.min(1, toward.dot(gaze) / far))) < edge + Math.asin(Math.min(1, cell.reach / far));
+    if (seen === cell.awake) continue;
+    cell.awake = seen;
+    cell.group.userData.asleep = !seen;
+    if (seen) cell.place.group.add(cell.group); else cell.place.group.remove(cell.group);
+  }
+}
+export const cellsAwake = () => `${cells.filter((cell) => cell.awake && cell.place.awake).length} of ${cells.length}`;
 export function updatePlaces(scene, here) {
   if (!places) return;
   for (const place of places) {

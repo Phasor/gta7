@@ -14,9 +14,9 @@ const LAYERS = [
   // fade: [in from, in to, out from, out to] distances in metres. Blades of one
   // ring thin out one by one over the same stretch where the next ring's blades
   // appear, so the rings blend together with no visible band.
-  { size: 60,  blades: 180000, width: 0.05, height: 1.0,  fade: [0, 0, 9, 29] },
-  { size: 170, blades: 220000, width: 0.14, height: 1.1,  fade: [7, 29, 38, 83] },
-  { size: 640, blades: 300000, width: 0.5,  height: 1.3,  fade: [36, 83, 190, 310] },
+  { size: 60,  blades: 180000, width: 0.037, height: 1.0,  fade: [0, 0, 9, 29] },
+  { size: 170, blades: 220000, width: 0.105, height: 1.1,  fade: [7, 29, 38, 83] },
+  { size: 640, blades: 300000, width: 0.38,  height: 1.3,  fade: [36, 83, 190, 310] },
 ];
 
 // Rectangles where no grass grows (under buildings, driveways and paths).

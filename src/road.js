@@ -31,24 +31,32 @@ const pavingKit = {};
 export function pavingMaterial(upright = false) {
   if (pavingKit[upright]) return pavingKit[upright];
   const W = 1024, H = 256, S = W / 8, slabs = [];
-  for (let row = 0; row < 2; row++) for (let col = -1; col < 8; col++) slabs.push({ x: col * S + (row ? S / 2 : 0), y: row * S, light: 188 + Math.random() * 22, warm: Math.random() * 10 - 3, fresh: Math.random() < 0.06, crack: Math.random() < 0.1, stain: Math.random() < 0.16, sunk: Math.random() < 0.07 });
+  for (let row = 0; row < 2; row++) for (let col = -1; col < 8; col++) slabs.push({ x: col * S + (row ? S / 2 : 0), y: row * S, light: [128, 142, 150, 158, 166, 174, 184, 196][(Math.random() * 8) | 0] + Math.random() * 8, warm: Math.random() * 6 - 3, fresh: Math.random() < 0.06, crack: Math.random() < 0.12, stain: Math.random() < 0.22, sunk: Math.random() < 0.07, seed: Math.random() * 1000 }); // (eight greys, from charcoal to pale)
   const lay = (relief) => (ctx) => {
-    ctx.fillStyle = relief ? '#000' : '#4a443c'; ctx.fillRect(0, 0, W, H);                             // the joints: whatever shows between the slabs
+    ctx.fillStyle = relief ? '#000' : '#34322f'; ctx.fillRect(0, 0, W, H);                             // the joints: whatever shows between the slabs
     for (const slab of slabs) {
       const { x, y } = slab, tone = slab.fresh ? slab.light + 22 : slab.light;
-      ctx.fillStyle = relief ? (slab.sunk ? '#9a9a9a' : '#d8d8d8') : `rgb(${tone + slab.warm},${tone},${tone - 12 - slab.warm})`;
+      ctx.fillStyle = relief ? (slab.sunk ? '#9a9a9a' : '#d8d8d8') : `rgb(${tone + slab.warm},${tone},${tone + 2 - slab.warm})`;
       ctx.fillRect(x + 2, y + 2, S - 4, S - 4);
+      if (!relief) { // concrete, not a flat grey: cloudy where it was trowelled, flecked with the stones in the mix, and darker round the edges where the dirt settles
+        ctx.save(); ctx.beginPath(); ctx.rect(x + 2, y + 2, S - 4, S - 4); ctx.clip();
+        for (let cloud = 0; cloud < 5; cloud++) { const cx = x + Math.random() * S, cy = y + Math.random() * S, r = 18 + Math.random() * 44, puff = ctx.createRadialGradient(cx, cy, 0, cx, cy, r), shade = Math.random() < 0.5 ? '255,255,255' : '0,0,0'; puff.addColorStop(0, `rgba(${shade},0.07)`); puff.addColorStop(1, `rgba(${shade},0)`); ctx.fillStyle = puff; ctx.fillRect(x, y, S, S); }
+        for (let fleck = 0; fleck < 150; fleck++) { ctx.fillStyle = `rgba(${Math.random() < 0.55 ? '255,255,255' : '20,20,22'},${0.08 + Math.random() * 0.14})`; ctx.fillRect(x + Math.random() * S, y + Math.random() * S, 1 + Math.random() * 1.6, 1 + Math.random() * 1.6); }
+        const rim = ctx.createRadialGradient(x + S / 2, y + S / 2, S * 0.36, x + S / 2, y + S / 2, S * 0.74); rim.addColorStop(0, 'rgba(0,0,0,0)'); rim.addColorStop(1, 'rgba(20,18,16,0.2)'); ctx.fillStyle = rim; ctx.fillRect(x, y, S, S);
+        ctx.restore();
+      }
       if (relief) { ctx.fillStyle = '#fff'; ctx.fillRect(x + 6, y + 6, S - 12, S - 12); continue; }      // (each slab's edges are a little rounded off)
       ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fillRect(x + 2, y + 2, S - 4, 2); ctx.fillRect(x + 2, y + 2, 2, S - 4);
       ctx.fillStyle = 'rgba(0,0,0,0.13)'; ctx.fillRect(x + 2, y + S - 4, S - 4, 2); ctx.fillRect(x + S - 4, y + 2, 2, S - 4);
       if (slab.stain) { const sx = x + 20 + Math.random() * (S - 40), sy = y + 20 + Math.random() * (S - 40), r = 12 + Math.random() * 26, blot = ctx.createRadialGradient(sx, sy, 0, sx, sy, r); blot.addColorStop(0, 'rgba(50,44,36,0.3)'); blot.addColorStop(1, 'rgba(50,44,36,0)'); ctx.fillStyle = blot; ctx.fillRect(x + 2, y + 2, S - 4, S - 4); }
       if (slab.crack) { ctx.strokeStyle = 'rgba(40,36,30,0.7)'; ctx.lineWidth = 1.2; ctx.beginPath(); let cx = x + 4 + Math.random() * 30, cy = y + 4; ctx.moveTo(cx, cy); while (cy < y + S - 6) { cx += Math.random() * 26 - 9; cy += 8 + Math.random() * 14; ctx.lineTo(Math.min(x + S - 4, Math.max(x + 4, cx)), Math.min(y + S - 4, cy)); } ctx.stroke(); }
     }
-    if (!relief) { for (let i = 0; i < 9000; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},0.05)`; ctx.fillRect(Math.random() * W, Math.random() * H, 1.5, 1.5); } for (let i = 0; i < 26; i++) { ctx.fillStyle = 'rgba(40,38,34,0.5)'; ctx.beginPath(); ctx.arc(Math.random() * W, Math.random() * H, 1.5 + Math.random() * 2, 0, 7); ctx.fill(); } } // grit, and old chewing gum
+    if (!relief) { for (let i = 0; i < 30; i++) { const slab = slabs[(Math.random() * slabs.length) | 0], along = Math.random() < 0.5; ctx.fillStyle = 'rgba(70,96,50,0.5)'; ctx.fillRect(slab.x + (along ? Math.random() * S : 0), slab.y + (along ? 0 : Math.random() * S), along ? 8 + Math.random() * 22 : 2.5, along ? 2.5 : 8 + Math.random() * 22); } // moss, here and there in the joints
+      for (let i = 0; i < 9000; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},0.05)`; ctx.fillRect(Math.random() * W, Math.random() * H, 1.5, 1.5); } for (let i = 0; i < 26; i++) { ctx.fillStyle = 'rgba(40,38,34,0.5)'; ctx.beginPath(); ctx.arc(Math.random() * W, Math.random() * H, 1.5 + Math.random() * 2, 0, 7); ctx.fill(); } } // grit, and old chewing gum
   };
   const bump = drawOn(W, H, upright, lay(true));
   bump.colorSpace = THREE.NoColorSpace;
-  return (pavingKit[upright] = new THREE.MeshStandardMaterial({ roughness: 0.95, map: drawOn(W, H, upright, lay(false)), bumpMap: bump, bumpScale: 2.2 }));
+  return (pavingKit[upright] = new THREE.MeshStandardMaterial({ roughness: 0.92, map: drawOn(W, H, upright, lay(false)), bumpMap: bump, bumpScale: 2.6 }));
 }
 // Kerb: a line of separate kerbstones, each 90 cm long, pale along the top edge where they have worn smooth and
 // dark along the bottom where the dirt of the gutter gathers. (The picture is four stones: 3.6 m.)
@@ -129,7 +137,7 @@ export function createRoad(scene, nearZ, shopX, shopForecourtZ) {
   const blister = new THREE.MeshStandardMaterial({ roughness: 0.85, map: canvasTexture(64, (ctx, s) => { ctx.fillStyle = '#d9b64a'; ctx.fillRect(0, 0, s, s); for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { ctx.fillStyle = 'rgba(90,70,20,0.45)'; ctx.beginPath(); ctx.arc(i * 16 + 9, j * 16 + 9, 5, 0, 7); ctx.fill(); ctx.fillStyle = '#f0d070'; ctx.beginPath(); ctx.arc(i * 16 + 8, j * 16 + 8, 4.4, 0, 7); ctx.fill(); } }, 6.5, 1.25) });
   const ZEBRAS = [shopX, 300, 410.6, 421.4, 618.6, 629.4, 760];
   const DROPS = {
-    near: [[shopX - 1.5, shopX + 1.5], [298.5, 301.5], [409.1, 412.1], [419.9, 422.9], [617.1, 630.9], [758.5, 761.5]],   // (the long one is the mouth of Brew St, and the crossings either side of it)
+    near: [[shopX - 1.5, shopX + 1.5], [298.5, 301.5], [308.6, 315.4], [409.1, 412.1], [419.9, 422.9], [617.1, 630.9], [758.5, 761.5]],   // (the long one is the mouth of Brew St, and the crossings either side of it)
     far: [[shopX - 1.5, shopX + 1.5], [298.5, 301.5], [409.1, 422.9], [617.1, 630.9], [758.5, 761.5]],                     // (here the airport road comes in too)
   };
   const slope = Math.atan2(KERB - LOW, FLARE), ramp = Math.hypot(FLARE, KERB - LOW);

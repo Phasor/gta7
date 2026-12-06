@@ -226,6 +226,53 @@ function facade(style, wallHex, glassCss) {
     roughness: 1, metalness: 1, roughnessMap: shine, metalnessMap: shine,
     envMap: skyMirror(), envMapIntensity: 1,
   });
+  {
+    const rect = style === 'glass' ? [2 / 64, 0, 62 / 64, 50 / 64] : style === 'condo' ? [7 / 64, 12 / 64, 50 / 64, 40 / 64] : [17 / 64, 12 / 64, 30 / 64, 38 / 64]; // where the glass is in each square: x, y from the top, width, height
+    const rooms = roomsFor(style, rect), frame = new THREE.Vector4(rect[0], 1 - rect[1] - rect[3], rect[0] + rect[2], 1 - rect[1]);
+    skin.onBeforeCompile = (shader) => {
+      shader.uniforms.roomsMap = { value: rooms };
+      shader.uniforms.winRect = { value: frame };
+      shader.uniforms.roomsDay = roomsDay;
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform sampler2D roomsMap;\nuniform vec4 winRect;\nuniform float roomsDay;\nvec3 roomLook = vec3(0.0);\nfloat roomSeen = 0.0;')
+        .replace('#include <map_fragment>', `#include <map_fragment>
+        {
+          vec2 square = vMapUv * 8.0, corner = floor(square), inSquare = square - corner;
+          if (inSquare.x > winRect.x && inSquare.x < winRect.z && inSquare.y > winRect.y && inSquare.y < winRect.w) {
+            // Which way are we looking, measured along the wall and up it?
+            vec3 q0 = dFdx(vViewPosition), q1 = dFdy(vViewPosition), wallOut = normalize(vNormal);
+            vec2 s0 = dFdx(vMapUv), s1 = dFdy(vMapUv);
+            vec3 q1perp = cross(q1, wallOut), q0perp = cross(wallOut, q0);
+            vec3 along = q1perp * s0.x + q0perp * s1.x, upward = q1perp * s0.y + q0perp * s1.y;
+            float most = max(dot(along, along), dot(upward, upward)), scale = most == 0.0 ? 0.0 : inversesqrt(most);
+            vec3 toEye = normalize(vViewPosition);
+            vec2 slide = vec2(dot(toEye, along * scale), dot(toEye, upward * scale)) / max(0.2, dot(toEye, wallOut));
+            // The room goes back from the glass. Follow the line of sight in until it meets the far wall, a side wall, the ceiling or the floor.
+            float deep = 0.95;
+            float toSide = slide.x > 0.0 ? (inSquare.x - winRect.x) / max(slide.x, 0.0001) : (winRect.z - inSquare.x) / max(-slide.x, 0.0001);
+            float toTop = slide.y > 0.0 ? (inSquare.y - winRect.y) / max(slide.y, 0.0001) : (winRect.w - inSquare.y) / max(-slide.y, 0.0001);
+            float reach = min(deep, min(toSide, toTop));
+            vec2 met = clamp(inSquare - slide * reach, winRect.xy + 0.004, winRect.zw - 0.004);
+            vec3 room = texture2D(roomsMap, (corner + met) / 8.0).rgb;
+            if (reach < deep) room *= toSide < toTop ? 0.72 : (slide.y > 0.0 ? 0.5 : 0.9);       // a side wall; or the floor (dark), or the ceiling (pale)
+            roomLook = room * mix(1.0, 0.62, reach / deep);                                      // dimmer the further in
+            roomSeen = 1.0;
+            diffuseColor.rgb = mix(diffuseColor.rgb, roomLook * 0.6, 0.4 * roomsDay);             // by day: a glimpse in, past the shine on the glass
+          }
+        }`)
+        .replace('#include <emissivemap_fragment>', `#ifdef USE_EMISSIVEMAP
+          vec4 emissiveColor = texture2D(emissiveMap, vEmissiveMapUv);
+          if (roomSeen > 0.5) { // at night, a lit window shows its room, lit; an unlit one is dark
+            vec2 base = floor(vMapUv * 8.0), span = winRect.zw - winRect.xy;
+            vec3 lamp = max(texture2D(emissiveMap, (base + winRect.xy + span * vec2(0.3, 0.3)) / 8.0).rgb, max(texture2D(emissiveMap, (base + winRect.xy + span * vec2(0.71, 0.33)) / 8.0).rgb, texture2D(emissiveMap, (base + winRect.xy + span * vec2(0.32, 0.72)) / 8.0).rgb));
+            float on = step(0.1, max(lamp.r, max(lamp.g, lamp.b)));
+            emissiveColor.rgb = roomLook * 1.5 * on * (lamp / max(0.001, max(lamp.r, max(lamp.g, lamp.b))));
+          }
+          totalEmissiveRadiance *= emissiveColor.rgb;
+        #endif`);
+    };
+    skin.customProgramCacheKey = () => 'rooms-behind-glass';
+  }
   skins.push(skin);
   skinsMade.set(alike, skin);
   return skin;
@@ -558,7 +605,27 @@ function billboard(scene, kit, x, z, turn, [headline, small, [top, bottom], ink]
 // Spray paint: things people have written on walls, in fat sprayed letters with an outline and a few runs of paint.
 const SPRAYED = ['VIVA MIAMI', 'SHARKS WUZ HERE', 'GATORS 4 EVER', 'STAY WILD', 'TOO HOT', 'NO RULES', 'DREAM BIG', 'SUN SEA TROUBLE', 'BEACH BUMS', 'FREE THE PELICAN', 'LUCKY 7', 'MIAMI NEVER SLEEPS'];
 const SPRAY_INKS = ['#ff2fa8', '#22e0e8', '#ffe01a', '#ff6a1a', '#8a4fff', '#3fe05a', '#ffffff'];
-let sprayed = 0;
+let sprayed = 0, aged = 0;
+// A bill-poster's hoarding: layers of old posters, pasted one over another, peeling at the corners and half torn away.
+function posters() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 256;
+  const ctx = canvas.getContext('2d'), INK = ['#c8281e', '#1f5fa8', '#f2c21e', '#2a9a4a', '#16181c', '#e8742c', '#7a4fd0'];
+  for (let n = 0; n < 9; n++) {
+    const w = 90 + Math.random() * 70, h = 120 + Math.random() * 90, x = Math.random() * (512 - w), y = Math.random() * (256 - h * 0.8);
+    ctx.save(); ctx.translate(x + w / 2, y + h / 2); ctx.rotate((Math.random() - 0.5) * 0.12);
+    ctx.fillStyle = n % 3 ? '#efe8d6' : INK[(Math.random() * INK.length) | 0]; ctx.fillRect(-w / 2, -h / 2, w, h);
+    ctx.fillStyle = INK[(Math.random() * INK.length) | 0]; ctx.fillRect(-w / 2 + 8, -h / 2 + 10, w - 16, 22 + Math.random() * 26);
+    ctx.fillStyle = 'rgba(20,20,24,0.7)'; for (let line = 0; line < 5; line++) ctx.fillRect(-w / 2 + 10, -h / 2 + 62 + line * 13, (w - 20) * (0.5 + Math.random() * 0.5), 5);
+    ctx.globalCompositeOperation = 'destination-out';                                    // torn: a ragged bite out of a corner or an edge
+    for (let rip = 0; rip < 2; rip++) { ctx.beginPath(); const rx = (Math.random() < 0.5 ? -1 : 1) * w / 2, ry = (Math.random() - 0.5) * h; ctx.moveTo(rx, ry); for (let k = 0; k < 7; k++) ctx.lineTo(rx + (Math.random() - 0.5) * 60, ry + (Math.random() - 0.5) * 70); ctx.fill(); }
+    ctx.restore();
+  }
+  for (let i = 0; i < 2500; i++) { ctx.globalCompositeOperation = 'source-atop'; ctx.fillStyle = 'rgba(60,50,40,0.12)'; ctx.fillRect(Math.random() * 512, Math.random() * 256, 2, 2); }
+  const picture = new THREE.CanvasTexture(canvas);
+  picture.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: picture, transparent: true, alphaTest: 0.4, roughness: 0.95 });
+}
 function sprayPaint(words) {
   const canvas = document.createElement('canvas');
   canvas.width = 512; canvas.height = 192;
@@ -674,6 +741,72 @@ function finishLife(tower, life) {
   const sheet = new THREE.PlaneGeometry(1, 1, 4, 7).translate(0, -0.5, 0);                           // pegged along its top edge, hanging down from there
   life.cloth.forEach((list, kind) => many(sheet, clothMaterials()[kind], list, (one) => { where.set(one[0], one[1], one[2]); spin.identity(); size.set(one[3], one[4], 1); }));
 }
+// Paint, as it really is on a wall that has stood in the sun and the rain: it went on thicker in some places than
+// others, it has faded in patches, the rain has run down it from every ledge, damp has got into the bottom, it has
+// crazed and chipped, and somebody has been over parts of it with a tin of not quite the same colour. You can see the
+// grain of the plaster under it, and it is glossier where it is newer.
+let paintKit = null;
+function paintLook() {
+  if (paintKit) return paintKit;
+  const S = 512, draw = (painter, data) => { const canvas = document.createElement('canvas'); canvas.width = canvas.height = S; painter(canvas.getContext('2d')); const made = new THREE.CanvasTexture(canvas); if (!data) made.colorSpace = THREE.SRGBColorSpace; return made; };
+  const patches = Array.from({ length: 6 }, () => [Math.random() * S, Math.random() * S, 40 + Math.random() * 110, 30 + Math.random() * 80]);
+  const map = draw((ctx) => {
+    ctx.fillStyle = '#f3f0ea'; ctx.fillRect(0, 0, S, S);
+    for (let i = 0; i < 50; i++) { const x = Math.random() * S, y = Math.random() * S, r = 30 + Math.random() * 120, blot = ctx.createRadialGradient(x, y, 0, x, y, r), tone = Math.random() < 0.5 ? '255,255,255' : '112,102,90'; blot.addColorStop(0, `rgba(${tone},0.15)`); blot.addColorStop(1, `rgba(${tone},0)`); ctx.fillStyle = blot; ctx.fillRect(0, 0, S, S); }
+    for (const [x, y, w, h] of patches) { ctx.fillStyle = 'rgba(255,253,246,0.2)'; ctx.fillRect(x, y, w, h); ctx.strokeStyle = 'rgba(70,60,50,0.07)'; ctx.strokeRect(x, y, w, h); }  // touched up
+    for (let i = 0; i < 20; i++) { const x = Math.random() * S, run = ctx.createLinearGradient(0, 0, 0, S * (0.3 + Math.random() * 0.7)); run.addColorStop(0, 'rgba(60,52,42,0.16)'); run.addColorStop(1, 'rgba(60,52,42,0)'); ctx.fillStyle = run; ctx.fillRect(x, 0, 2 + Math.random() * 6, S); } // rain, running down from the top
+    const damp = ctx.createLinearGradient(0, S * 0.86, 0, S); damp.addColorStop(0, 'rgba(56,50,42,0)'); damp.addColorStop(1, 'rgba(56,50,42,0.26)'); ctx.fillStyle = damp; ctx.fillRect(0, S * 0.86, S, S * 0.14);
+    for (let i = 0; i < 80; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},0.03)`; ctx.fillRect(Math.random() * S, Math.random() * S, 1.5 + Math.random() * 2, 30 + Math.random() * 90); }       // the strokes of the roller
+    ctx.strokeStyle = 'rgba(46,40,34,0.3)'; ctx.lineWidth = 0.8;
+    for (let i = 0; i < 9; i++) { let x = Math.random() * S, y = Math.random() * S, a = Math.random() * 6.28; ctx.beginPath(); ctx.moveTo(x, y); for (let step = 0; step < 8; step++) { a += (Math.random() - 0.5) * 1.3; x += Math.cos(a) * 11; y += Math.sin(a) * 11; ctx.lineTo(x, y); } ctx.stroke(); } // hairline cracks
+    for (let i = 0; i < 16; i++) { const x = Math.random() * S, y = Math.random() * S; ctx.fillStyle = 'rgba(128,120,108,0.6)'; ctx.beginPath(); ctx.ellipse(x, y, 1.5 + Math.random() * 3.5, 1 + Math.random() * 2.5, Math.random() * 3, 0, 7); ctx.fill(); ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.fillRect(x - 3, y + 2, 6, 1); } // chips, down to the plaster
+    for (let i = 0; i < 9000; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},0.035)`; ctx.fillRect(Math.random() * S, Math.random() * S, 1.5, 1.5); }
+  });
+  const bumpMap = draw((ctx) => { ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, S, S); for (let i = 0; i < 26000; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},0.12)`; ctx.fillRect(Math.random() * S, Math.random() * S, 2, 2); } }, true);
+  const roughnessMap = draw((ctx) => { ctx.fillStyle = 'rgb(0,236,0)'; ctx.fillRect(0, 0, S, S); for (const [x, y, w, h] of patches) { ctx.fillStyle = 'rgb(0,170,0)'; ctx.fillRect(x, y, w, h); } for (let i = 0; i < 30; i++) { const x = Math.random() * S, y = Math.random() * S, r = 30 + Math.random() * 90, blot = ctx.createRadialGradient(x, y, 0, x, y, r); blot.addColorStop(0, 'rgba(0,150,0,0.35)'); blot.addColorStop(1, 'rgba(0,150,0,0)'); ctx.fillStyle = blot; ctx.fillRect(0, 0, S, S); } }, true);
+  return (paintKit = { map, bumpMap, bumpScale: 0.9, roughnessMap });
+}
+// --- Rooms, seen through the glass --------------------------------------------------------------------------------
+// Behind every window there is a room, and it has depth: as you walk past, the far wall slides behind the frame the
+// way a real room does, and you see a little of the side wall, the ceiling or the floor. One picture holds the far
+// wall of sixty-four different rooms (a lamp, a sofa or a bed, a picture, a shelf, a door; for the glass towers,
+// desks and screens under strip lights); the depth is worked out for every dot of every window.
+const roomSets = new Map(), roomsDay = { value: 1 };
+function roomsFor(style, rect) {
+  if (roomSets.has(style)) return roomSets.get(style);
+  const S = 1024, cell = S / 8, canvas = document.createElement('canvas');
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext('2d'), [rx, ry, rw, rh] = rect.map((part) => part * cell), pick = (list) => list[(Math.random() * list.length) | 0];
+  ctx.fillStyle = '#2a2622'; ctx.fillRect(0, 0, S, S);
+  for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
+    const x = col * cell + rx, y = row * cell + ry;
+    ctx.save(); ctx.beginPath(); ctx.rect(x, y, rw, rh); ctx.clip();
+    if (style === 'glass') { // an office floor
+      ctx.fillStyle = pick(['#c8ccd0', '#d6d2c8', '#bcc6cc']); ctx.fillRect(x, y, rw, rh);
+      ctx.fillStyle = '#f4f6f8'; for (let lx = x + 8; lx < x + rw - 20; lx += 34) ctx.fillRect(lx, y + 6, 22, 5);                                              // strip lights in the ceiling
+      ctx.fillStyle = '#6a6f76'; ctx.fillRect(x, y + rh * 0.62, rw, rh * 0.05);                                                                               // the tops of the partitions
+      for (let dx = x + 6; dx < x + rw - 20; dx += 30) { ctx.fillStyle = '#3a3f46'; ctx.fillRect(dx, y + rh * 0.67, 24, rh * 0.33); ctx.fillStyle = pick(['#7fc0ff', '#bfe0ff', '#2a2f36']); ctx.fillRect(dx + 5, y + rh * 0.5, 13, 10); }
+      if (Math.random() < 0.4) { ctx.fillStyle = '#3f7a44'; ctx.beginPath(); ctx.arc(x + rw - 14, y + rh * 0.56, 9, 0, 7); ctx.fill(); }
+    } else { // somebody's room
+      ctx.fillStyle = pick(['#d9c9a8', '#c9d4d0', '#e0d0c0', '#cfc6dc', '#d8d4c4', '#c4cfbc', '#e4c8a8']); ctx.fillRect(x, y, rw, rh);
+      ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.fillRect(x, y, rw, 5);                                                                                     // the edge of the ceiling
+      ctx.fillStyle = 'rgba(60,40,24,0.7)'; ctx.fillRect(x, y + rh - 6, rw, 6);                                                                               // the skirting board
+      if (Math.random() < 0.7) { ctx.fillStyle = '#5a4630'; ctx.fillRect(x + rw * (0.1 + Math.random() * 0.5), y + rh * 0.18, 20, 15); ctx.fillStyle = pick(['#7fa8c8', '#c8a060', '#8ab890']); ctx.fillRect(x + rw * 0.1 + 2, y + rh * 0.18 + 2, 4, 4); } // a picture
+      const what = Math.random();
+      if (what < 0.4) { ctx.fillStyle = pick(['#7a4a3a', '#3a5a7a', '#5a6a4a', '#8a7a5a']); ctx.fillRect(x + rw * 0.12, y + rh * 0.62, rw * 0.6, rh * 0.38); ctx.fillRect(x + rw * 0.08, y + rh * 0.5, rw * 0.1, rh * 0.5); }     // a sofa
+      else if (what < 0.7) { ctx.fillStyle = '#e8e2d6'; ctx.fillRect(x + rw * 0.2, y + rh * 0.66, rw * 0.7, rh * 0.34); ctx.fillStyle = '#6a4a30'; ctx.fillRect(x + rw * 0.2, y + rh * 0.46, rw * 0.08, rh * 0.54); }             // a bed
+      else { ctx.fillStyle = '#6a4a30'; ctx.fillRect(x + rw * 0.5, y + rh * 0.2, rw * 0.36, rh * 0.8); ctx.fillStyle = 'rgba(0,0,0,0.3)'; for (let shelf = 1; shelf < 4; shelf++) ctx.fillRect(x + rw * 0.5, y + rh * (0.2 + shelf * 0.2), rw * 0.36, 2); } // shelves
+      ctx.fillStyle = '#4a3624'; ctx.fillRect(x + rw * 0.84, y + rh * 0.3, rw * 0.14, rh * 0.7);                                                              // a door, standing ajar
+      const lx = x + rw * (0.2 + Math.random() * 0.5), ly = y + rh * 0.42, lamp = ctx.createRadialGradient(lx, ly, 0, lx, ly, 26); lamp.addColorStop(0, 'rgba(255,246,220,0.95)'); lamp.addColorStop(1, 'rgba(255,246,220,0)'); ctx.fillStyle = lamp; ctx.fillRect(x, y, rw, rh); // a lamp
+    }
+    ctx.restore();
+  }
+  const rooms = new THREE.CanvasTexture(canvas);
+  rooms.colorSpace = THREE.SRGBColorSpace;
+  rooms.wrapS = rooms.wrapT = THREE.RepeatWrapping;
+  roomSets.set(style, rooms);
+  return rooms;
+}
 function stucco() {
   stuccoMap ??= canvasTexture(256, (ctx, size) => {
     ctx.fillStyle = '#f4f2ee'; ctx.fillRect(0, 0, size, size);
@@ -707,9 +840,9 @@ function raise(scene, kit, spec, doors) {
   tower.rotation.y = far ? Math.PI : 0; // built facing +Z, then turned to face the street
 
   const plain = (color, roughness = 0.7, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, ...extra });
-  const wall = plain(spec.wall, 0.88, { map: stucco() }), accent = plain(spec.accent, 0.7), grey = plain(0x8f9396, 0.6);
+  const wall = plain(spec.wall, 0.88, paintLook()), accent = plain(spec.accent, 0.7), grey = plain(0x8f9396, 0.6);
   const shadeTone = new THREE.Color(spec.wall).multiplyScalar(0.72), lightTone = new THREE.Color(spec.wall).lerp(new THREE.Color(0xffffff), 0.35);
-  const course = plain(lightTone, 0.85, { map: stucco() }), footing = plain(shadeTone, 0.9, { map: stucco() }), frameWhite = plain(0xf2efe6, 0.7);
+  const course = plain(lightTone, 0.85, paintLook()), footing = plain(shadeTone, 0.9, paintLook()), frameWhite = plain(0xf2efe6, 0.7);
   const neon = new THREE.MeshBasicMaterial({ color: spec.neon });
   const clear = new THREE.MeshStandardMaterial({ color: 0xbfe0e6, roughness: 0.05, metalness: 0.2, transparent: true, opacity: 0.2, depthWrite: false });
   const skin = facade(spec.style, spec.wall, spec.glass);
@@ -757,6 +890,8 @@ function raise(scene, kit, spec, doors) {
   inn(x - w / 2 + 0.3, x + w / 2 - 0.3, z - d / 2 + 0.3, z + d / 2 - 0.3, LOBBY - 0.15);
   furnishLobby(tower, spec, solid);
 
+  // The way in is set back: a deep fin either side of the doors, so that you walk in between them and under the canopy.
+  for (const side of [-1, 1]) { block(tower, accent, 0.36, LOBBY - 1.15, 2.6, side * 2.05, BASE + (LOBBY - 1.15) / 2, d / 2 + 1.3); solid(side * 2.05, d / 2 + 1.3, 0.36, 2.6, LOBBY); }
   // Canopy over the entrance, with the name and a line of neon.
   block(tower, accent, w * 0.5, 0.3, 3.2, 0, LOBBY - 1.0, d / 2 + 1.6);
   block(tower, neon, w * 0.5 + 0.1, 0.08, 0.08, 0, LOBBY - 0.82, d / 2 + 3.2);
@@ -770,16 +905,38 @@ function raise(scene, kit, spec, doors) {
     tw = w - tier.inset * 2; td = d - tier.inset * 2;
     const h = tier.floors * FLOOR;
     add(new THREE.Mesh(storeys(tw, tier.floors, td), skin), 0, y + h / 2, 0).receiveShadow = true;
+    if (y === LOBBY) { // --- No building is a plain box ---
+      if (spec.style === 'glass') {
+        // A glass tower stands on a broader base that overhangs the pavement, and its front corners are rounded off in steel.
+        const podium = add(new THREE.Mesh(storeys(tw + 3, 2, td + 3), skin), 0, y + FLOOR, 0); podium.receiveShadow = true;
+        block(tower, grey, tw + 3.3, 0.26, td + 3.3, 0, y + 2 * FLOOR + 0.13, 0);
+        block(tower, grey, tw + 3.3, 0.2, td + 3.3, 0, y + 0.1, 0);
+        for (const side of [-1, 1]) { const round = add(new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.7, h - 2 * FLOOR, 18), grey), side * tw / 2, y + FLOOR + h / 2, td / 2); round.receiveShadow = true; }
+      } else {
+        // The front corners are rounded: a full-height drum at each, banded at every floor.
+        for (const side of [-1, 1]) {
+          const drum = add(new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, h, 22), wall), side * (tw / 2 - 0.45), y + h / 2, td / 2 - 0.45); drum.receiveShadow = true;
+          for (let floor = 1; floor <= tier.floors; floor++) add(new THREE.Mesh(new THREE.CylinderGeometry(1.24, 1.24, 0.14, 22), spec.ledges ? accent : course), side * (tw / 2 - 0.45), y + floor * FLOOR - 0.02, td / 2 - 0.45);
+        }
+        if (spec.balconies) for (const side of [-1, 1]) { // a block of flats: a stack of bay windows standing out from each side wall
+          const bay = add(new THREE.Mesh(storeys(1.1, tier.floors, BAY * 2), skin), side * (tw / 2 + 0.55), y + h / 2, -td / 6); bay.receiveShadow = true;
+          block(tower, accent, 1.5, 0.22, BAY * 2 + 0.4, side * (tw / 2 + 0.6), y + h + 0.11, -td / 6);
+          block(tower, footing, 1.3, 0.5, BAY * 2 + 0.2, side * (tw / 2 + 0.55), y - 0.1, -td / 6);
+        } else if (!spec.fin) { // a hotel without a fin gets a tall pylon up the middle of its front, stepping in toward the top and standing above the roof
+          for (const [pw, extra, out] of [[2.6, 1.0, 0.5], [1.9, 2.0, 0.62], [1.2, 3.0, 0.74]]) block(tower, accent, pw, h + extra, 0.5, 0, y + (h + extra) / 2, td / 2 + out);
+        }
+      }
+    }
     if (spec.style !== 'glass') { // corner piers and, on deco buildings, raised stripes up the front
       for (const [cx, cz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) block(tower, wall, 0.5, h, 0.5, cx * (tw / 2 - 0.1), y + h / 2, cz * (td / 2 - 0.1));
-      if (spec.ledges) for (const px of [-tw / 4 - 0.5, -tw / 4, -tw / 4 + 0.5, tw / 4 - 0.5, tw / 4, tw / 4 + 0.5]) block(tower, accent, 0.16, h, 0.12, px, y + h / 2, td / 2 + 0.06);
+      if (spec.ledges) for (const px of [-tw / 4 - 0.5, -tw / 4, -tw / 4 + 0.5, tw / 4 - 0.5, tw / 4, tw / 4 + 0.5]) block(tower, accent, 0.16, h, 0.12, px, y + h / 2, td / 2 + 0.23);
     } else {                      // steel fins up the corners of glass towers
       for (const [cx, cz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) block(tower, grey, 0.3, h, 0.3, cx * tw / 2, y + h / 2, cz * td / 2);
     }
     {
       // Every window gets a sill that stands out from the wall and a hood over it (on the glass towers, a fin
       // between each pair of panes instead): hundreds of small pieces, drawn in one go.
-      const glassy = spec.style === 'glass', wide = spec.style === 'condo', pieces = [];
+      const glassy = spec.style === 'glass', wide = spec.style === 'condo', pieces = [], reveals = [];
       const winW = (wide ? 50 : 30) / 64 * BAY, sillUp = (64 - (wide ? 52 : 50)) / 64 * FLOOR, headUp = (64 - 12) / 64 * FLOOR;
       for (const [face, long, deep] of [[0, tw, td / 2], [1, tw, td / 2], [2, td, tw / 2], [3, td, tw / 2]]) {
         const bays = Math.floor(long / BAY + 0.001);
@@ -788,11 +945,31 @@ function raise(scene, kit, spec, doors) {
           const px = face < 2 ? run * flip : (face === 2 ? 1 : -1) * deep, pz = face < 2 ? (face === 0 ? 1 : -1) * deep : run * flip;
           if (glassy) { pieces.push([px, y + h / 2, pz, face < 2 ? 0.07 : 0.22, h, face < 2 ? 0.22 : 0.07]); continue; }
           for (let floor = 0; floor < tier.floors; floor++) {
-            const out = 0.09, sx = face < 2 ? 0 : (face === 2 ? out : -out), sz = face < 2 ? (face === 0 ? out : -out) : 0;
+            const out = 0.22, sx = face < 2 ? 0 : (face === 2 ? out : -out), sz = face < 2 ? (face === 0 ? out : -out) : 0;
             pieces.push([px + sx, y + floor * FLOOR + sillUp - 0.04, pz + sz, face < 2 ? winW + 0.3 : 0.2, 0.08, face < 2 ? 0.2 : winW + 0.3]);        // sill
             pieces.push([px + sx * 0.7, y + floor * FLOOR + headUp + 0.05, pz + sz * 0.7, face < 2 ? winW + 0.2 : 0.14, 0.07, face < 2 ? 0.14 : winW + 0.2]); // hood
           }
         }
+      }
+      if (!glassy) {
+        // The wall has thickness. Between the windows, and above and below them, it stands a hand's breadth proud of
+        // the glass, so that every window sits back in an opening of its own, with a real shadow in it.
+        const PROUD = 0.17, gap = winW + 0.14;
+        for (const [face, long, deep] of [[0, tw, td / 2], [1, tw, td / 2], [2, td, tw / 2], [3, td, tw / 2]]) {
+          const bays = Math.floor(long / BAY + 0.001), flip = face === 1 || face === 2 ? -1 : 1, out = (face === 0 || face === 2 ? 1 : -1) * (deep + PROUD / 2);
+          const lay = (run, wide2, mid, tall) => reveals.push(face < 2 ? [run * flip, mid, out, wide2, tall, PROUD] : [out, mid, run * flip, PROUD, tall, wide2]);
+          for (let edge = 0; edge <= bays; edge++) lay(-long / 2 + edge * BAY, BAY - gap, y + h / 2, h);                                   // the piers between the windows
+          const spare = long - bays * BAY;
+          if (spare > 0.05) lay(-long / 2 + bays * BAY + spare / 2, spare, y + h / 2, h);
+          for (let level = 0; level <= tier.floors; level++) {                                                                               // the wall under each sill and over each head
+            const low = level === 0 ? y : y + (level - 1) * FLOOR + headUp + 0.1, high = level === tier.floors ? y + h : y + level * FLOOR + sillUp - 0.1;
+            if (high - low > 0.05) lay(0, long + PROUD * 2, (low + high) / 2, high - low);
+          }
+        }
+        const thick = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), wall, reveals.length), at2 = new THREE.Matrix4();
+        reveals.forEach(([px, py, pz, sx, sy, sz], n) => thick.setMatrixAt(n, at2.makeScale(sx, sy, sz).setPosition(px, py, pz)));
+        thick.frustumCulled = false; thick.castShadow = true; thick.receiveShadow = true;
+        tower.add(thick);
       }
       if (pieces.length) {
         const trim = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), glassy ? grey : frameWhite, pieces.length), at = new THREE.Matrix4();
@@ -800,8 +977,8 @@ function raise(scene, kit, spec, doors) {
         trim.frustumCulled = false;
         tower.add(trim);
       }
-      if (!glassy && y === LOBBY) block(tower, footing, tw + 0.3, 0.7, td + 0.3, 0, y + 0.35, 0);                 // a darker footing course round the bottom
-      if (!glassy && !spec.ledges) for (let floor = 1; floor < tier.floors; floor++) block(tower, course, tw + 0.22, 0.12, td + 0.22, 0, y + floor * FLOOR - 0.02, 0); // a raised course at every floor
+      if (!glassy && y === LOBBY) block(tower, footing, tw + 0.6, 0.7, td + 0.6, 0, y + 0.35, 0);                 // a darker footing course round the bottom
+      if (!glassy && !spec.ledges) for (let floor = 1; floor < tier.floors; floor++) block(tower, course, tw + 0.52, 0.12, td + 0.52, 0, y + floor * FLOOR - 0.02, 0); // a raised course at every floor
       if (glassy) for (let floor = 4; floor < tier.floors; floor += 4) block(tower, grey, tw + 0.16, 0.2, td + 0.16, 0, y + floor * FLOOR, 0); // a steel band every fourth floor
     }
     for (let floor = 1; floor <= tier.floors; floor++) {
@@ -822,6 +999,44 @@ function raise(scene, kit, spec, doors) {
     block(tower, accent, tw + 0.5, 0.5, td + 0.5, 0, y + 0.25, 0); // ...the parapet round the top of the tier
   }
   if (tower.userData.life) finishLife(tower, tower.userData.life);
+  // --- Signs of age and use: no street is all new, all let and all finished ---
+  {
+    const turn = aged++, front = d / 2, firstFloors = spec.tiers[0].floors, plain2 = (color, roughness = 0.8, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, ...extra });
+    if (turn % 2 === 0 && spec.kind !== 'bank' && spec.kind !== 'hospital') { // old posters pasted along a side wall, at street level
+      const side = turn % 4 ? 1 : -1, bills = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 3.2), posters());
+      bills.position.set(side * (w / 2 + 0.035), 2.0, -d / 5);
+      bills.rotation.y = side * Math.PI / 2;
+      bills.renderOrder = 1;
+      tower.add(bills);
+    }
+    if (turn % 5 === 2) { // somewhere to let: an agent's board fixed to the front
+      const board = block(tower, new THREE.MeshBasicMaterial({ map: label(spec.kind === 'office' ? 'OFFICES TO LET' : 'FOR RENT', 'GATOR ESTATES · CALL 555-0142', '#c0281e', '#ffffff', 512, 192) }), 3.4, 1.3, 0.08, w / 2 - 3.0, LOBBY + FLOOR * 1.5, front + 0.3);
+      board.castShadow = false;
+      for (const end of [-1.5, 1.5]) block(tower, plain2(0x3a3f44, 0.5), 0.06, 0.06, 0.34, w / 2 - 3.0 + end, LOBBY + FLOOR * 1.5 + 0.5, front + 0.17);
+    }
+    if (turn % 4 === 3 && spec.style !== 'glass') { // an empty flat or two: the windows boarded over with plywood
+      const ply = plain2(0xb08a5a, 0.9, { map: canvasTexture(64, (ctx, s) => { ctx.fillStyle = '#c8a070'; ctx.fillRect(0, 0, s, s); for (let i = 0; i < 40; i++) { ctx.strokeStyle = 'rgba(90,60,30,0.25)'; ctx.beginPath(); ctx.moveTo(0, Math.random() * s); ctx.bezierCurveTo(20, Math.random() * s, 44, Math.random() * s, s, Math.random() * s); ctx.stroke(); } ctx.fillStyle = 'rgba(40,30,20,0.6)'; for (const [nx, ny] of [[6, 6], [58, 6], [6, 58], [58, 58]]) ctx.fillRect(nx - 1, ny - 1, 3, 3); }, 1, 1) });
+      const wideWin = spec.style === 'condo', winW = (wideWin ? 50 : 30) / 64 * BAY, winH = (wideWin ? 40 : 38) / 64 * FLOOR, bays = Math.floor(w / BAY + 0.001);
+      for (const [bay, floor] of [[1, 1], [2, 1], [Math.max(1, bays - 2), Math.min(firstFloors - 1, 3)]]) {
+        if (floor >= firstFloors || bay >= bays) continue;
+        block(tower, ply, winW + 0.16, winH + 0.12, 0.05, -w / 2 + (bay + 0.5) * BAY, LOBBY + floor * FLOOR + (64 - 12) / 64 * FLOOR - winH / 2, front + 0.03);
+      }
+    }
+    if (turn % 6 === 4 && !spec.balconies) { // builders are in: scaffolding up the front, four floors high, with planks to stand on and netting over it
+      const pole = plain2(0x9aa0a4, 0.4, { metalness: 0.7 }), plank = plain2(0x9a7a4a, 0.9), net = new THREE.MeshStandardMaterial({ color: 0x3f8a5a, roughness: 1, transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthWrite: false });
+      const high = LOBBY + Math.min(firstFloors, 4) * FLOOR, from = 4.5, to = w / 2 - 0.5;            // (one side of the doors only, so the way in is clear)
+      for (let px = from; px <= to + 0.01; px += (to - from) / Math.max(1, Math.round((to - from) / 2.6))) for (const out of [0.5, 1.7]) { const upright = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, high, 8), pole); upright.position.set(px, high / 2, front + out); upright.castShadow = true; tower.add(upright); }
+      for (let level = 2.1; level < high; level += 2.1) {
+        block(tower, plank, to - from + 0.4, 0.05, 1.1, (from + to) / 2, level, front + 1.1);
+        for (const out of [0.5, 1.7]) { const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, to - from + 0.2, 8), pole); rail.rotation.z = Math.PI / 2; rail.position.set((from + to) / 2, level + (out > 1 ? 1.0 : -0.06), front + out); tower.add(rail); }
+      }
+      for (let level = 0; level + 2.1 < high; level += 4.2) { const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, Math.hypot(to - from, 4.2), 8), pole); brace.rotation.z = Math.atan2(to - from, 4.2); brace.position.set((from + to) / 2, level + 2.1, front + 1.72); tower.add(brace); }
+      const sheet = new THREE.Mesh(new THREE.PlaneGeometry(to - from + 0.3, high - 2.4), net);
+      sheet.position.set((from + to) / 2, 2.4 + (high - 2.4) / 2, front + 1.78);
+      tower.add(sheet);
+      block(tower, new THREE.MeshBasicMaterial({ map: label('GATOR BUILDERS', 'HARD HATS MUST BE WORN', '#f2c21e', '#16181c', 512, 128) }), 2.6, 0.65, 0.05, (from + to) / 2, 1.6, front + 1.8);
+    }
+  }
   const top = y + 0.5;
 
   // Rooftop plant: air-conditioning units, a stair housing, and a water tank or aerial.
@@ -1347,6 +1562,7 @@ export function updateCity(city, playerPosition, dt) {
   const night = 1 - (daylight.value - 0.14) / 0.86;
   updatePanes(); // (the windows of the houses and the island towns, too)
   // The rooms come on as it gets dark; and by night there is no bright sky left for the glass to mirror.
+  roomsDay.value = 1 - night;
   for (const skin of skins) { skin.emissiveIntensity = 0.04 + 1.3 * Math.max(0, night - 0.25) / 0.75; skin.envMapIntensity = 0.12 + 0.9 * (1 - night); }
   for (const glow of city.glows) {
     glow.material.color.copy(glow.base).multiplyScalar(0.5 + 0.5 * night);
