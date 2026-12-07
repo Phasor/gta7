@@ -87,7 +87,7 @@ for (const [key, gang] of Object.entries(GANGS)) {
 // The boxers at the Miami Fight Club, who wait beside the ring until someone challenges them.
 FIGHTERS.forEach((fighter, i) => PEOPLE.push({ kind: 'man', clothes: fighter.clothes, height: fighter.height, fighter: i, home: fighter.post }));
 const STRIKE_RANGE = 0.8; // how close they get before swinging
-const STRIKE_TIME = 0.55; // seconds for the whole swing
+const STRIKE_TIME = 0.68; // seconds for the whole swing: drawn back, thrown, followed through, and brought back
 
 // --- Loading -----------------------------------------------------------------
 
@@ -653,22 +653,32 @@ let audio = null;
 export function playStrike(kind) {
   try {
     audio ??= new AudioContext();
-    const punch = kind === 'punch';
+// How each one is made: how long the burst of noise rings, what is let through, how loud; and for the heavy ones a thump underneath.
+    const made = { slap: [0.018, 'bandpass', 1900, 1.4, 0], punch: [0.04, 'lowpass', 320, 2.4, 0], jab: [0.022, 'bandpass', 760, 1.9, 0], heavy: [0.05, 'lowpass', 270, 2.6, 0.5],
+      kick: [0.06, 'lowpass', 190, 2.6, 0.7], block: [0.03, 'lowpass', 520, 1.2, 0] }[kind] || [0.04, 'lowpass', 320, 2.4, 0];
+    const punch = kind !== 'slap', vary = 0.9 + Math.random() * 0.2;                     // (no two land quite alike)
     const now = audio.currentTime, length = Math.floor(audio.sampleRate * 0.2);
     const buffer = audio.createBuffer(1, length, audio.sampleRate);
     const data = buffer.getChannelData(0);
-    const fade = audio.sampleRate * (punch ? 0.04 : 0.018);
+    const fade = audio.sampleRate * made[0];
     for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / fade);
     const noise = audio.createBufferSource();
     noise.buffer = buffer;
     const tone = audio.createBiquadFilter();
-    tone.type = punch ? 'lowpass' : 'bandpass';
-    tone.frequency.value = punch ? 320 : 1900;
+    tone.type = made[1];
+    tone.frequency.value = made[2] * vary;
     tone.Q.value = 0.7;
     const volume = audio.createGain();
-    volume.gain.value = punch ? 2.4 : 1.4;
+volume.gain.value = made[3];
     noise.connect(tone).connect(volume).connect(audio.destination);
     noise.start(now);
+    if (made[4]) { // the weight of it: a short low thump that drops as it dies
+      const thump = audio.createOscillator(), level = audio.createGain();
+      thump.frequency.setValueAtTime(120 * vary, now); thump.frequency.exponentialRampToValueAtTime(48, now + 0.12);
+      level.gain.setValueAtTime(made[4], now); level.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      thump.connect(level).connect(audio.destination); thump.start(now); thump.stop(now + 0.18);
+    }
+    void punch;
   } catch {
     // No sound available.
   }
@@ -685,20 +695,38 @@ const face = new THREE.Vector3(), reach = new THREE.Vector3(), from = new THREE.
 
 // Swing the right arm at the player's face. `t` runs 0..1 through the strike.
 function poseStrike(npc, playerPosition, t) {
-  let strength, angle;
+  const cb = npc.cb, smooth = THREE.MathUtils.smoothstep, side = limb.set(1, 0, 0).applyQuaternion(npc.group.quaternion).clone();
+  const guardUp = Math.min(1, t * 6) * Math.min(1, (1 - t) * 4);          // the other hand comes up to cover the chin
+  let strength, angle, back = 0;
   if (npc.kind === 'woman') {
-    // Slap: the arm lifts wound back on her right, then sweeps across past his face.
+    // Slap: the arm lifts wound back on her right, then sweeps across past his face, and her shoulders go round with it.
     strength = Math.min(1, t * 5) * Math.min(1, (1 - t) * 3.5);
-    angle = -1.3 + THREE.MathUtils.smoothstep(t, 0.25, 0.6) * 2.1;
+    const sweep = smooth(t, 0.25, 0.6);
+    angle = -1.3 + sweep * 2.1;
+    if (cb) turnBoneBy(cb.spine, swing.setFromAxisAngle(UP, (sweep * 2 - 1) * 0.4 * strength));
   } else {
-    // Punch: the arm shoots straight out at his face and snaps back.
-    strength = THREE.MathUtils.smoothstep(t, 0.15, 0.45) * Math.min(1, (1 - t) * 4);
+    // Punch: the fist is drawn back first with the shoulder behind it, then driven out at his face with the whole
+    // body turning into it; it hangs there for a moment as he follows through, and comes back slower than it went.
+    back = smooth(t, 0, 0.22) * (1 - smooth(t, 0.24, 0.4));
+    const out = t < 0.24 ? 0 : t < 0.45 ? ((t - 0.24) / 0.21) ** 2 : t < 0.6 ? 1 : 1 - smooth(t, 0.6, 1);
+    strength = Math.max(out, back * 0.75);
     angle = 0;
+    if (cb) {
+      turnBoneBy(cb.spine, swing.setFromAxisAngle(UP, 0.6 * out - 0.4 * back));  // shoulders: wound back, then thrown round
+      turnBoneBy(cb.spine, swing.setFromAxisAngle(side, 0.2 * out - 0.06 * back)); // and his weight goes in behind it
+      turnBoneBy(cb.armL, swing.setFromAxisAngle(side, -0.95 * guardUp));
+      turnBoneBy(cb.foreL, swing.setFromAxisAngle(side, -1.35 * guardUp));
+    }
   }
 
   face.copy(playerPosition).setY(playerPosition.y + 1.6);
   npc.arm[0].getWorldPosition(from);
   reach.copy(face).sub(from).normalize().applyAxisAngle(UP, angle);
+  if (back > 0.01 && strength > 0) { // (while it is being drawn back the arm points down and behind him, not at the face)
+    to.set(0, -0.75, -0.65).applyQuaternion(npc.group.quaternion).normalize();
+    const share = Math.min(1, back * 0.75 / strength) * (1 - smooth(t, 0.24, 0.4));
+    reach.lerp(to, share).normalize();
+  }
   for (let i = 0; i < 2; i++) {
     npc.arm[i].getWorldPosition(from);
     npc.arm[i + 1].getWorldPosition(to);
@@ -706,6 +734,56 @@ function poseStrike(npc, playerPosition, t) {
     swing.setFromUnitVectors(limb, reach);
     turnBoneBy(npc.arm[i], swing.slerpQuaternions(NO_TURN, swing.clone(), strength));
   }
+}
+
+// Somebody who has just been hit: the head goes back from one on the chin, round from a hook, and they fold in the
+// middle over a kick; fast at first and then slowly back. `amount` is how far through it they are (0..1).
+function poseReact(npc, dt) {
+  const r = npc.react, cb = npc.cb;
+  r.t += dt / 0.46;
+  if (r.t >= 1) { npc.react = null; return; }
+  const k = (r.t < 0.18 ? Math.sin(r.t / 0.18 * Math.PI / 2) : 0.5 + 0.5 * Math.cos((r.t - 0.18) / 0.82 * Math.PI)) * r.power;
+  const side = limb.set(1, 0, 0).applyQuaternion(npc.group.quaternion).clone();
+  if (r.where === 'body') {
+    turnBoneBy(cb.spine, swing.setFromAxisAngle(side, 0.55 * k));
+    turnBoneBy(cb.head, swing.setFromAxisAngle(side, 0.3 * k));
+    for (const [upper, fore] of [[cb.armL, cb.foreL], [cb.armR, cb.foreR]]) { turnBoneBy(upper, swing.setFromAxisAngle(side, -0.35 * k)); turnBoneBy(fore, swing.setFromAxisAngle(side, -0.9 * k)); } // arms come in over where it hurts
+  } else if (r.where === 'side') {
+    turnBoneBy(cb.head, swing.setFromAxisAngle(UP, 0.8 * k * r.turn));
+    turnBoneBy(cb.neck, swing.setFromAxisAngle(UP, 0.3 * k * r.turn));
+    turnBoneBy(cb.spine, swing.setFromAxisAngle(UP, 0.3 * k * r.turn));
+    turnBoneBy(cb.spine, swing.setFromAxisAngle(side, -0.08 * k));
+  } else {
+    turnBoneBy(cb.head, swing.setFromAxisAngle(side, -0.55 * k));
+    turnBoneBy(cb.neck, swing.setFromAxisAngle(side, -0.25 * k));
+    turnBoneBy(cb.spine, swing.setFromAxisAngle(side, -0.16 * k));
+    turnBoneBy(cb.spine, swing.setFromAxisAngle(UP, 0.12 * k * r.turn));
+  }
+}
+// Both forearms up in front of the face: a blow taken on the arms.
+function poseBlock(npc, dt) {
+  npc.block -= dt;
+  const w = Math.min(1, npc.block / 0.12) * Math.min(1, (0.45 - npc.block) / 0.05 + 0.4), cb = npc.cb;
+  const side = limb.set(1, 0, 0).applyQuaternion(npc.group.quaternion).clone();
+  for (const [upper, fore] of [[cb.armL, cb.foreL], [cb.armR, cb.foreR]]) { turnBoneBy(upper, swing.setFromAxisAngle(side, -1.2 * w)); turnBoneBy(fore, swing.setFromAxisAngle(side, -1.55 * w)); }
+  turnBoneBy(cb.spine, swing.setFromAxisAngle(side, 0.1 * w));
+}
+// He has hit them (and they are still standing): they reel from it, are knocked back a step, and for a moment can do nothing.
+// where: 'head' (a straight punch), 'side' (a hook) or 'body' (a kick).
+export function reactNpc(npc, fromPosition, where = 'head', power = 1) {
+  if (!npc.cb || npc.state === 'dead') return;
+  const position = npc.group.position, dx = position.x - fromPosition.x, dz = position.z - fromPosition.z, far = Math.hypot(dx, dz) || 1;
+  npc.react = { t: 0, where, power: Math.min(1.3, power), turn: Math.random() < 0.5 ? -1 : 1 };
+  npc.stun = 0.3 * power;
+  if (!npc.still || npc.fighter !== undefined) npc.shove = { x: dx / far * 3.4 * power, z: dz / far * 3.4 * power };
+}
+// Do they get their arms up in time? Only somebody who is squaring up to him already: the tough ones and the boxers most often.
+export function guardNpc(npc) {
+  if (!npc.cb || npc.stun > 0 || (npc.state !== 'chase' && npc.state !== 'strike')) return false;
+  if (npc.state === 'strike' && npc.strikeTime > 0.2) return false;       // (in the middle of a swing of their own: wide open)
+  if (Math.random() > (npc.fighter !== undefined ? 0.16 : npc.temper === 'tough' ? 0.3 : npc.temper === 'hothead' ? 0.2 : 0.12)) return false;
+  npc.block = 0.45;
+  return true;
 }
 
 // onStrike(kind, npc) is called at the moment a slap or punch lands on the player.
@@ -1044,13 +1122,29 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       const tipped = lying * lying; // slow at first, then faster, like a real fall
       npc.tilt.rotation[npc.fallWay[0]] = npc.fallWay[1] * Math.PI / 2 * tipped;
       npc.tilt.position.y = 0.12 * tipped;
-      for (const { bone, from, to: limp } of npc.deathPose) bone.quaternion.slerpQuaternions(from, limp, tipped);
+for (const { bone, from, to: limp } of npc.deathPose) bone.quaternion.slerpQuaternions(from, limp, tipped);
+      // The knees give first: they sag at the legs for a moment, and it is from there that they topple.
+      const buckle = Math.sin(Math.PI * Math.min(1, npc.fall / 0.62)) * (rising ? 0.5 : 1);
+      if (buckle > 0.01) {
+        npc.legs ??= ['LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg'].map((name) => npc.model.getObjectByName(name));
+        const across = limb.set(1, 0, 0).applyQuaternion(npc.group.quaternion).clone();
+        for (let i = 0; i < 4; i++) if (npc.legs[i]) turnBoneBy(npc.legs[i], swing.setFromAxisAngle(across, (i < 2 ? -0.62 : 1.24) * buckle));
+        npc.tilt.position.y -= 0.17 * buckle;
+      }
       if (npc.timer <= 0 && npc.stream) leaveCrowd(npc);                              // a new face turns up somewhere out of sight
       else if (npc.timer <= 0 && !npc.still) place(npc, npc.home ?? playerPosition); // city people come back in the city
       else if (npc.timer <= 0 && npc.corner && !npc.getUp && !npc.inBout) reviveNpc(npc); // a boxer is back on his feet in his corner
       continue;
     }
 
+if (npc.stun > 0) npc.stun -= dt;
+    const stunned = npc.stun > 0;
+    if (npc.shove) { // knocked back a step by a blow
+      position.x += npc.shove.x * dt; position.z += npc.shove.z * dt;
+      const keep = Math.max(0, 1 - 8 * dt);
+      npc.shove.x *= keep; npc.shove.z *= keep;
+      if (Math.hypot(npc.shove.x, npc.shove.z) < 0.15) npc.shove = null;
+    }
     const toPlayerX = playerPosition.x - position.x, toPlayerZ = playerPosition.z - position.z;
     const playerDistance = Math.hypot(toPlayerX, toPlayerZ);
     // Left behind: once he is a long way off (or well behind the camera), this person is taken away and can turn up ahead instead.
@@ -1238,10 +1332,21 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
     } else if (npc.state === 'chase') {
       // Angry: run straight at the player.
       heading = Math.atan2(toPlayerX, toPlayerZ);
-      if (playerDistance <= STRIKE_RANGE) {
+const street = npc.fighter === undefined;                                // (boxers come straight in; people in the street square up first)
+      if (stunned) {
+        // reeling: nothing, for a moment
+      } else if (street && playerDistance <= STRIKE_RANGE + 0.5 && (npc.sizeUp ??= 0.15 + Math.random() * 0.75) > 0) {
+        // Sizing him up: a step or two round to one side, and nobody waits the same length of time before they swing.
+        npc.sizeUp -= dt;
+        npc.circle ??= Math.random() < 0.5 ? -1 : 1;
+        position.x += -toPlayerZ / playerDistance * npc.circle * 1.15 * dt;
+        position.z += toPlayerX / playerDistance * npc.circle * 1.15 * dt;
+        pace = 0.8;
+      } else if (playerDistance <= STRIKE_RANGE + (street ? 0.5 : 0)) {
         npc.state = 'strike';
         npc.strikeTime = 0;
         npc.struck = false;
+        npc.sizeUp = undefined; npc.circle = undefined;
       } else if (npc.timer <= 0) {
         npc.state = 'idle'; // gave up
         npc.timer = 2;
@@ -1253,7 +1358,11 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       }
     } else if (npc.state === 'strike') {
       heading = Math.atan2(toPlayerX, toPlayerZ);
-      npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1); // (boxers swing faster)
+if (!stunned) npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1); // (boxers swing faster)
+      if (!stunned && npc.strikeTime > 0.2 && npc.strikeTime < 0.45 && playerDistance > STRIKE_RANGE) { // they step in behind the punch
+        const stepIn = Math.min(3.2 * dt, playerDistance - STRIKE_RANGE);
+        position.x += toPlayerX / playerDistance * stepIn; position.z += toPlayerZ / playerDistance * stepIn;
+      }
       if (!npc.struck && npc.strikeTime >= 0.45) {
         npc.struck = true;
         if (playerDistance < STRIKE_RANGE + 0.6) { // he may have dodged
@@ -1313,6 +1422,8 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
     npc.mixer.update(dt * (npc.state === 'walk' ? Math.max(0.55, Math.min(1.4, going / WALK_SPEED)) : 1)); // their legs keep time with the ground they cover
     for (const entry of npc.clean) entry.rotation.copy(entry.bone.quaternion);
     if (npc.state === 'strike') poseStrike(npc, playerPosition, Math.min(1, npc.strikeTime));
+    if (npc.react && npc.cb) poseReact(npc, dt);
+    if (npc.block > 0 && npc.cb) poseBlock(npc, dt);
     if (npc.gang && npc.aiming) poseAim(npc, playerPosition);
     if (npc.state === 'mug') poseAim(npc, playerPosition); // the knife, held out at him
     if (npc.choke > 0.01) poseChoked(npc, npc.choke, (npc.chokeTime || 0) / CHOKE_TIME);
@@ -1977,7 +2088,7 @@ export function provokeNpc(npc) {
 }
 
 // A bullet fired from `shooterPosition` has hit this NPC. Returns true if it killed them.
-export function hitNpc(npc, shooterPosition, damage = DAMAGE) {
+export function hitNpc(npc, shooterPosition, damage = DAMAGE, way = null) {
   if (npc.state === 'dead') return false;
   npc.health -= damage;
   if (npc.health <= 0) {
@@ -1988,7 +2099,8 @@ export function hitNpc(npc, shooterPosition, damage = DAMAGE) {
     if (npc.gang) { npc.crew.alert = 25; npc.aiming = false; npc.flash.visible = false; }
     // Face the shooter, then fall a random way in a random heap.
     npc.group.rotation.y = Math.atan2(shooterPosition.x - position.x, shooterPosition.z - position.z);
-    npc.fallWay = FALL_WAYS[(Math.random() * FALL_WAYS.length) | 0];
+    npc.fallWay = way === 'back' ? FALL_WAYS[0] : way === 'side' ? FALL_WAYS[Math.random() < 0.5 ? 3 : 4] : FALL_WAYS[(Math.random() * FALL_WAYS.length) | 0]; // (a fist or a boot sends them the way it was going)
+    npc.react = null; npc.shove = null; npc.block = 0;
     npc.deathPose = makeDeathPose(npc);
     return true;
   }

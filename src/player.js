@@ -557,17 +557,35 @@ export function updatePlayer(player, input, cameraYaw, dt, halfMap) {
   // quick left jab or a hard right punch that he twists his whole body into.
   // input.fight = { guard, left, right }, each from 0 to 1.
   if (input.fight) {
-    const { guard, left, right } = input.fight;
-    turnBone(b.spine, forwards.set(0, 1, 0), 0.55 * right - 0.2 * left); // shoulders turn into the punch
+const { guard, left, right, hook = 0 } = input.fight;
+    // The whole body throws it: the back winds round from the hips to the shoulders (the other way first, for the
+    // wind-up, when the numbers go below nothing), he leans in over his front foot, and that foot steps forward.
+    // He stands side-on, the way a boxer does: left shoulder and left foot leading, knees a little bent, chin tucked down.
+    const twist = 0.86 * right - 0.3 * left - 0.9 * hook - 0.24 * guard, drive = Math.max(0, right, left, hook);
+    turnBone(b.head, forwards.set(0, 1, 0), 0.2 * guard - 0.3 * Math.max(0, right));  // (his eyes stay on the other man as his shoulders turn)
+    turnBone(b.head, sideways.set(1, 0, 0).applyQuaternion(group.quaternion), 0.13 * guard);
+    turnBone(b.thighL, sideways, -0.15 * guard); turnBone(b.shinL, sideways, 0.17 * guard);
+    turnBone(b.thighR, sideways, 0.1 * guard); turnBone(b.shinR, sideways, 0.13 * guard);
+    for (const [part, share] of [[b.spine, 0.42], [b.spine1, 0.32], [b.spine2, 0.26]]) turnBone(part, forwards.set(0, 1, 0), twist * share);
     sideways.set(1, 0, 0).applyQuaternion(group.quaternion);
-    turnBone(b.spine, sideways, 0.1 * guard + 0.12 * right);             // hunched forward a little
+    turnBone(b.spine, sideways, 0.1 * guard + 0.15 * Math.max(0, right) + 0.07 * Math.max(0, left) + 0.06 * hook); // hunched forward a little
+    turnBone(b.thighL, sideways, -0.24 * drive);
+    turnBone(b.shinL, sideways, 0.34 * drive);
+    turnBone(b.thighR, sideways, 0.17 * drive);
     for (const [upper, fore, hand, side, hit, fingers] of [
       [b.armL, b.foreArmL, b.handL, 1, left, player.fingersL], [b.armR, b.foreArmR, b.handR, -1, right, player.fingersR]]) {
       // Guard: elbow down by the ribs, fist up by the chin. Punch: the whole arm straight out in front.
-      aimDirection.set(side * 0.3, -0.8, 0.5).lerp(fistTarget.set(-side * 0.12, 0.12, 1), hit).normalize().applyQuaternion(group.quaternion);
-      pointLimb(upper, fore, aimDirection, guard);
-      aimDirection.set(-side * 0.38, 0.8, 0.45).lerp(fistTarget.set(-side * 0.12, 0.12, 1), hit).normalize().applyQuaternion(group.quaternion);
-      pointLimb(fore, hand, aimDirection, guard);
+// (A hook is the left arm only: the elbow comes up and out to the side, bent square, and the fist swings round and across.)
+      const hk = side === 1 ? Math.max(0, hook) : 0, round = Math.min(1, hk * 3);
+      // The guard is a boxer's, not a mirror image: elbows tucked in against the ribs; the lead (left) hand a little lower and
+      // out in front, the rear (right) hand higher and tight against the cheek.
+      const lead = side === 1;
+      aimDirection.set(side * (lead ? 0.1 : 0.04), lead ? -0.86 : -0.97, lead ? 0.5 : 0.22).lerp(fistTarget.set(-side * (lead ? 0.1 : 0.2), 0.1, 1), hit);
+      if (hk > 0) aimDirection.lerp(fistTarget.set(side * (0.9 - 0.75 * hk), 0.02, 0.45 + 0.5 * hk), round);
+      pointLimb(upper, fore, aimDirection.normalize().applyQuaternion(group.quaternion), guard);
+      aimDirection.set(-side * (lead ? 0.14 : 0.3), lead ? 0.66 : 0.95, lead ? 0.74 : 0.16).lerp(fistTarget.set(-side * (lead ? 0.1 : 0.2), 0.1, 1), hit);
+      if (hk > 0) aimDirection.lerp(fistTarget.set(-side * (0.5 + 0.5 * hk), 0.1, 0.75 - 0.5 * hk), round);
+      pointLimb(fore, hand, aimDirection.normalize().applyQuaternion(group.quaternion), guard);
       // Make a fist: every finger joint curls round the line of the knuckles.
       fingers[0][0].getWorldPosition(shoulderSpot);
       fingers[3][0].getWorldPosition(jointSpot);

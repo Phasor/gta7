@@ -45,7 +45,7 @@ import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
 import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind, sea as seaNow, swellAt, pushOut } from './world.js';
 import { createGun, updateGun, fireGun, createDisplayGun, setWeapon, emitSmoke, emitBloodMist, emitSteam } from './gun.js';
-import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug, arrestNpc, scareNpc, stepOut } from './npc.js';
+import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug, arrestNpc, scareNpc, stepOut, reactNpc, guardNpc } from './npc.js';
 
 const MAP_SIZE = 2800;    // playable area, metres along each side (big enough to reach the city)
 const GROUND_SIZE = 3200; // the grass carries on past the edge so the horizon looks endless
@@ -1752,11 +1752,13 @@ function startThrow() {
   thrown = false;
   sfx('whoosh');
 }
-function landBlow(target, damage, shove) {
+function landBlow(target, damage, shove, kick = false) {
   const here = player.group.position, facing = player.group.rotation.y;
-  const knockedOut = hitNpc(target, here, ringBlow(target, damage * (1 + 0.15 * stats.strength)));
-  playStrike('punch');
+  const knockedOut = hitNpc(target, here, ringBlow(target, damage * (1 + 0.15 * stats.strength)), 'back');
+  playStrike(kick ? 'kick' : 'punch');
   bloody(target);
+  if (kick && !testView.has('sim')) hitStop = 0.07;
+  if (kick && !knockedOut) reactNpc(target, here, 'body', 1.15); // (they fold over it)
   if (!knockedOut && shove) { target.group.position.x += Math.sin(facing) * shove; target.group.position.z += Math.cos(facing) * shove; }
   if (knockedOut && !inRing(target)) dropCash(target.group.position, target.gang ? [10, 20, 50][Math.floor(Math.random() * 3)] : undefined);
   if (!isBad(target) && !inRing(target)) commitCrime();
@@ -1778,7 +1780,7 @@ function updateMelee(dt, input) {
       const target = meleeTarget(2.0), mutt = target ? null : dogNear(dogs, player.group.position, 1.7);
       const pane = target || mutt ? null : screenInReach();
       if (pane) { hitScreen(pane); playStrike('punch'); }
-      if (target) landBlow(target, 35, 1.0);
+      if (target) landBlow(target, 35, 0.5, true);
       else if (mutt) { hurtDog(mutt, 30); playStrike('punch'); if (!mutt.breed.hostile) commitCrime(); } // a boot for a dog that is on him
     }
   }
@@ -5271,7 +5273,13 @@ let burstLeft = 0, burstWait = 0; // rounds still to come in a burst from the ca
 const toStaff = new THREE.Vector3();
 let facingLocked = false; // V: he stops turning, so the camera can stay on his face
 // Punches alternate: a quick left jab, then a hard right. Each has a duration (seconds) and a damage (out of 100).
-const PUNCHES = { left: { time: 0.19, damage: 20 }, right: { time: 0.32, damage: 50 } };
+// Keep clicking and they come in threes: the jab, the right behind it, and then a left hook swung round from the side.
+// Each is drawn back a little first, driven out, held for a moment as he follows through, and brought back slower.
+const PUNCHES = { left: { time: 0.25, damage: 20, sound: 'jab', stop: 0.045 }, right: { time: 0.38, damage: 50, sound: 'heavy', stop: 0.07 }, hook: { time: 0.4, damage: 40, sound: 'heavy', stop: 0.065 } };
+const COMBO = ['left', 'right', 'hook'], LANDS = 0.42;
+const swingOf = (t) => (t < 0.16 ? -0.3 * ease(0, 0.16, t) : t < LANDS ? -0.3 + 1.3 * ((t - 0.16) / (LANDS - 0.16)) ** 2 : t < 0.56 ? 1 : 1 - ease(0.56, 1, t));
+let hitStop = 0;         // everything holds still for an instant when a blow lands: it is what makes it feel heavy
+let punchAt = null, comboStep = 0;
 let punchQueued = false, punchTime = 0, punchTotal = 1, punchLanded = false;
 let punchHand = 'left', nextHand = 'left', lastPunchAt = -9;
 let guardTime = 0, guardBlend = 0; // his fists stay up for a moment after a punch
@@ -5599,6 +5607,7 @@ function onStrike(kind, npc) {
   if (driving || boating) return; // safe inside the truck or out on the water
   player.slap = 1;
   hurt = 1;
+  if (!testView.has('sim')) hitStop = kind === 'punch' ? 0.07 : 0.04;
   cam.yaw += kind === 'punch' ? 0.2 : 0.1;
   if (kind === 'punch') { knockDown(player, npc.group.position); if (Math.random() < 0.12) breakBone('arm'); }
   if (testView.has('slap')) console.log(`TEST ${kind} landed`);
@@ -5638,12 +5647,22 @@ function step(dt) {
   // Punching. The fist lands part-way through the swing, on whoever is right in front of him.
   if (testView.has('punch')) punchQueued = true;
   if (punchQueued && punchTime <= 0 && !driving && !boating && player.downTime < 0 && !shopOpen && !martOpen && !casinoOpen && !atmOpen && !boxOpen && kickTime <= 0 && throwTime <= 0) {
-    if (gameTime - lastPunchAt > 1.5) nextHand = 'left'; // a fresh flurry always opens with the jab
+if (gameTime - lastPunchAt > 1.5) comboStep = 0; // a fresh flurry always opens with the jab
+    nextHand = COMBO[comboStep % COMBO.length];
+    comboStep++;
     punchHand = knifeOut ? 'right' : testView.get('punch') || nextHand; // the knife is in his right hand (?punch=right holds one hand, for checking the pose)
-    nextHand = punchHand === 'left' ? 'right' : 'left';
     punchTime = punchTotal = PUNCHES[punchHand].time * (1 - 0.05 * stats.boxing); // Boxing: faster punches
     punchLanded = false;
-    sfx('whoosh');
+    // Whoever he is swinging at: the nearest person in front of where he is looking. He turns to them and closes the last step.
+    punchAt = null;
+    if (!workout) {
+      let near = 2.5;
+      for (const npc of targets()) {
+        if (npc.state === 'dead') continue;
+        const dx = npc.group.position.x - player.group.position.x, dz = npc.group.position.z - player.group.position.z, far = Math.hypot(dx, dz);
+        if (far < near && far > 0.01 && Math.abs(npc.group.position.y - player.group.position.y) < 1 && (dx * aimDir.x + dz * aimDir.z) / far > 0.25) { near = far; punchAt = npc; }
+      }
+    }
     lastPunchAt = gameTime;
     guardTime = punchTotal + 1.1;
   }
@@ -5655,12 +5674,22 @@ function step(dt) {
   if (punchTime > 0) {
     punchTime -= dt;
     const t = Math.min(1, 1 - punchTime / punchTotal);
-    fight[punchHand] = testView.has('hold') ? 1 : t < 0.35 ? t / 0.35 : 1 - (t - 0.35) / 0.65; // out fast, back slower
+fight[punchHand] = testView.has('hold') ? 1 : swingOf(t); // back, out fast, held, and back slower
     input.punch = testView.has('hold') ? 0 : 1; // he turns to face where the camera looks
-    if (!punchLanded && t > 0.35) {
+    if (punchAt && punchAt.state !== 'dead' && t < 0.6) { // (or to whoever he is hitting, stepping in to arm's length as he throws it)
+      const here = player.group.position, dx = punchAt.group.position.x - here.x, dz = punchAt.group.position.z - here.z, far = Math.hypot(dx, dz);
+      let turn = Math.atan2(dx, dz) - player.group.rotation.y;
+      turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+      player.group.rotation.y += turn * Math.min(1, 16 * dt);
+      input.lockFacing = true;
+      if (t < LANDS && far > 1.05 && far < 3) { const stepIn = Math.min(far - 1.05, 5.5 * dt); here.x += dx / far * stepIn; here.z += dz / far * stepIn; }
+    } else if (!punchAt && !workout && t > 0.16 && t < LANDS) { // nobody there: he still steps into it
+      player.group.position.x += Math.sin(player.group.rotation.y) * 0.7 * dt; player.group.position.z += Math.cos(player.group.rotation.y) * 0.7 * dt;
+    }
+    if (!punchLanded && t > LANDS) {
       punchLanded = true;
-      const at = player.group.position, facing = player.group.rotation.y;
-      let target = null, reach = 1.6;
+      const at = player.group.position, facing = player.group.rotation.y, blow = PUNCHES[punchHand];
+      let target = null, reach = punchHand === 'left' ? 1.95 : punchHand === 'right' ? 1.85 : 1.55; // (the jab is the long one; a hook is thrown in close)
       for (const npc of targets()) {
         if (npc.state === 'dead') continue;
         const dx = npc.group.position.x - at.x, dz = npc.group.position.z - at.z, distance = Math.hypot(dx, dz);
@@ -5668,18 +5697,22 @@ function step(dt) {
       }
       // With nobody in reach, a punch can still flatten an iguana at his feet.
       const lizardInReach = target ? null : iguanas.find((i) => i.state !== 'dead' && i.state !== 'gone' && Math.hypot(i.group.position.x - at.x, i.group.position.z - at.z) < 1.3);
-      if (lizardInReach) { killIguana(lizardInReach); playStrike('punch'); }
+if (lizardInReach) { killIguana(lizardInReach); playStrike('punch'); }
       const pane = target || lizardInReach ? null : screenInReach();
       if (pane) { hitScreen(pane); playStrike('punch'); if (!knifeOut) hurtPlayer(2); } // (a bare fist on glass stings)
+      if (!target && !lizardInReach && !pane) sfx('whoosh');                            // a miss: nothing but the air
+      const blocked = !!target && !knifeOut && guardNpc(target);                         // they got their arms up: most of it is lost
+      if (target && !testView.has('sim')) hitStop = blocked ? 0.03 : blow.stop;
       if (target) {
-        const knockedOut = hitNpc(target, at, ringBlow(target, (knifeOut ? 75 : PUNCHES[punchHand].damage) * (1 + 0.15 * stats.strength) * (ill.arm ? 0.4 : 1))); // Strength: harder punches (and stabs)
+        const knockedOut = hitNpc(target, at, ringBlow(target, (knifeOut ? 75 : blow.damage) * (blocked ? 0.25 : 1) * (1 + 0.15 * stats.strength) * (ill.arm ? 0.4 : 1)), punchHand === 'hook' ? 'side' : 'back'); // Strength: harder punches (and stabs)
+        if (!knockedOut && !blocked) reactNpc(target, at, punchHand === 'hook' ? 'side' : 'head', punchHand === 'left' ? 0.7 : 1.1);
         if (knifeOut) { // a stab draws blood
           const wound = target.group.position;
           emitBloodMist(gun, mistSpot.set(wound.x, wound.y + 1.2, wound.z));
           stainGround(wound.x + (Math.random() - 0.5) * 0.5, wound.y, wound.z + (Math.random() - 0.5) * 0.5, 0.14 + Math.random() * 0.14);
         }
-        playStrike('punch');
-        bloody(target);
+        playStrike(blocked ? 'block' : knifeOut ? 'punch' : blow.sound);
+        if (!blocked) bloody(target);
         if (knockedOut && !inRing(target)) dropCash(target.group.position, target.gang ? [10, 20, 50][Math.floor(Math.random() * 3)] : undefined);
         if (!isBad(target) && !inRing(target)) commitCrime(); // (a bout in the ring is legal)
         if (testView.has('npc')) console.log(knockedOut ? 'TEST punch knocked out' : 'TEST punch landed on npc');
@@ -6205,7 +6238,8 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05); // cap so a paused tab can't cause a huge jump
   // ?ff=20 runs the game 20 times faster, for testing things that take a while.
   const repeats = Number(testView.get('ff')) || 1;
-  for (let i = 0; i < repeats; i++) step(repeats > 1 ? 0.05 : dt);
+  if (hitStop > 0 && repeats === 1) hitStop -= dt;                 // a blow has just landed: the world holds its breath for a few hundredths of a second
+  else for (let i = 0; i < repeats; i++) step(repeats > 1 ? 0.05 : dt);
   underwaterLook(dt);
   composer.render();
   if (!loadedUp && player.bones && !testView.has('loading')) { loadedUp = true; const veil = document.getElementById('loading'); if (veil) { veil.classList.add('done'); setTimeout(() => veil.remove(), 1200); } } // the first real picture is up: away with the loading screen
