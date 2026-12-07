@@ -43,6 +43,11 @@ const PEOPLE = Array.from({ length: 36 }, (_, i) => ({
   stream: true,
   name: NAMES[i],
 }));
+// The two outside Snappy's burger bar, at the end of Brew St: Chad (tanned) and Dre (black). See "The two outside Snappy's" below.
+PEOPLE.push(
+  { kind: 'man', clothes: 200, height: 1.0, build: 1.02, temper: 'hothead', name: 'Chad', duo: 'tan', skin: 'tan', home: [643, -72] },
+  { kind: 'man', clothes: 0, height: 1.06, build: 1.14, temper: 'tough', name: 'Dre', duo: 'dark', skin: 'dark', home: [644.4, -72.7] },
+);
 const LOOKS = {
   man: [
     { top: 0xd9281e, bottom: 0x2a3f6a, shoes: 0xf2f0ea, hair: 0x1a1410 },
@@ -573,7 +578,7 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       const { scene: body, clips } = kinds[person.kind];
       const model = cloneSkinned(body);
       model.scale.set(person.height * (person.build || 1), person.height, person.height * (person.build || 1));
-      model.traverse((part) => { if (part.isMesh) part.material = person.stream ? dress(part, person) : recolour(part.material, person.clothes); });
+      model.traverse((part) => { if (part.isMesh) part.material = person.stream ? dress(part, person) : person.skin ? reskin(recolour(part.material, person.clothes), person.skin) : recolour(part.material, person.clothes); });
       if (person.stream) addFace(model, person);
       if (person.stream) { // their shape: a belly, and a head that stays head-sized however broad they are
         const girth = person.build || 1, belly = person.belly || 1, part = (name) => model.getObjectByName(name);
@@ -639,12 +644,89 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
         npc.still = true;
         npc.stream = false;
       }
-      if (npc.stream) { npc.away = true; npc.retry = 0; npc.first = true; npc.group.visible = false; } // put on a pavement near the player on the first frame
+if (npc.stream) { npc.away = true; npc.retry = 0; npc.first = true; npc.group.visible = false; } // put on a pavement near the player on the first frame
+      if (person.duo) { // the two outside Snappy's: each knows his spot, and his friend
+        npc.duo = person.duo;
+        npc.spot = new THREE.Vector3(person.home[0], 0, person.home[1]);
+        npc.group.position.copy(npc.spot);
+        npc.group.rotation.y = -Math.PI / 2;
+        (npcs.duo ??= []).push(npc);
+        if (npcs.duo.length === 2) { npcs.duo[0].partner = npcs.duo[1]; npcs.duo[1].partner = npcs.duo[0]; }
+      }
       npcs.push(npc);
     });
   });
   return npcs;
 }
+
+// --- Voices ------------------------------------------------------------------
+// Said out loud, through the speakers, in an American voice: the computer's own (there is no recording of a person
+// in the game). who: 0 for the first man (lighter), 1 for the second (deeper).
+try { window.speechSynthesis?.getVoices(); } catch { /* no voices here */ }
+export function sayAloud(text, who = 0, pitch = null, rate = 1.05) {
+  try {
+    const synth = window.speechSynthesis;
+    if (!synth || navigator.webdriver) return;                              // (nothing is said in the hidden test browser)
+    const american = synth.getVoices().filter((voice) => /^en[-_]US/i.test(voice.lang));
+    // The browser's "natural" voices sound like people; its old ones sound like a machine. So: a natural one if there is
+    // one (a different man for each of the two), and it is left to speak in its own voice, not pitched up or down.
+    const natural = american.filter((voice) => /Natural|Neural/i.test(voice.name));
+    const wanted = who ? ['Christopher', 'Eric', 'Roger', 'Davis', 'Tony'] : ['Guy', 'Andrew', 'Brian', 'Steffan', 'Jason'];
+    const named = wanted.map((name) => natural.find((voice) => voice.name.includes(name))).find(Boolean);
+    const men = american.filter((voice) => /David|Mark|Guy|Christopher|Eric|Roger|Andrew|Brian|Steffan|Davis|Tony|Jason/i.test(voice.name));
+    const pool = men.length ? men : american;
+    const line = new SpeechSynthesisUtterance(text);
+    line.lang = 'en-US';
+    line.voice = named || natural[who % (natural.length || 1)] || pool[who % (pool.length || 1)] || null;
+    const human = !!(named || natural.length);
+    line.pitch = human ? 1 : pitch ?? (who ? 0.7 : 1.1);
+    line.rate = human ? 1 : rate;
+    line.volume = 1;
+    synth.speak(line);
+  } catch { /* no voices here */ }
+}
+// "Ow! Ma nose!" If somebody has put a real recording at public/sounds/ow-ma-nose.mp3, that is what is played;
+// otherwise the computer's American voice says it, high and fast.
+function cryNose() {
+  if (navigator.webdriver) return;
+  let said = false;
+  const fall = () => { if (!said) { said = true; try { window.speechSynthesis?.cancel(); } catch { /* */ } sayAloud('Owww! Ma nose! Ma nose!', 0, 1.6, 1.25); } };
+  try {
+    const clip = new Audio(`${import.meta.env.BASE_URL}sounds/ow-ma-nose.mp3`);
+    clip.addEventListener('error', fall);
+    clip.play().catch(fall);
+  } catch { fall(); }
+}
+// He has been punched on the nose: both hands go to it, he howls, and his friend comes for whoever did it,
+// and keeps on swinging for two minutes by the clock on the wall.
+const RAGE_TIME = 120;
+function noseHit(npc) {
+  const fresh = !(npc.nose > 3.2);                                         // (hit again while he is still howling: he does not start over)
+  npc.nose = 5.5;
+  npc.coming = false;
+  npc.rage = 0; npc.state = 'idle';                                        // (the fight has gone out of him)
+  if (fresh) { speak(npc, 'OW! MA NOSE!', 3.2); cryNose(); }
+  if (location.search.includes('punch')) console.log('TEST nose: ow ma nose');
+  const mate = npc.partner;
+  if (!mate || mate.state === 'dead') return;
+  if (mate.rage > 0) { mate.rage = mate.timer = RAGE_TIME; return; }      // (already on him: the two minutes start again)
+  Object.assign(mate, { rage: RAGE_TIME, rageHits: 0, state: 'chase', timer: RAGE_TIME, coming: false, sizeUp: 0.3, talkTime: 0 });
+  setTimeout(() => { if (mate.state !== 'dead') { speak(mate, 'You hit my boy?! Come here!', 3.2); sayAloud('You hit my boy? Come here!', 1, 0.7, 1.15); } }, 1300);
+}
+// Both hands clamped over his nose, bent over it, rocking.
+function poseNose(npc, dt) {
+  const cb = npc.cb, w = Math.min(1, (5.5 - npc.nose) / 0.18) * Math.min(1, npc.nose / 0.5), now = performance.now() * 0.001;
+  const side = limb.set(1, 0, 0).applyQuaternion(npc.group.quaternion).clone();
+  for (const [upper, fore] of [[cb.armL, cb.foreL], [cb.armR, cb.foreR]]) { turnBoneBy(upper, swing.setFromAxisAngle(side, -1.0 * w)); turnBoneBy(fore, swing.setFromAxisAngle(side, -2.05 * w)); }
+  turnBoneBy(cb.spine, swing.setFromAxisAngle(side, (0.3 + Math.sin(now * 5) * 0.06) * w));
+  turnBoneBy(cb.head, swing.setFromAxisAngle(side, 0.3 * w));
+  turnBoneBy(cb.head, swing.setFromAxisAngle(UP, Math.sin(now * 9) * 0.12 * w));
+  void dt;
+}
+const DUO_LINES = {
+  tan: ['Hey! Ugly! Yeah, you, with the stupid hat!', 'Look at this clown. Who dressed you, your mom?', 'You stink, old man. You smell like a dumpster.'],
+  dark: ['Nobody wants you here, loser. Now you pay.', 'Wrong street, fool. You are gonna regret it.', 'Shut your mouth. We are gonna shut it for you.'],
+};
 
 // --- Sounds ------------------------------------------------------------------
 
@@ -776,6 +858,36 @@ export function reactNpc(npc, fromPosition, where = 'head', power = 1) {
   npc.react = { t: 0, where, power: Math.min(1.3, power), turn: Math.random() < 0.5 ? -1 : 1 };
   npc.stun = 0.3 * power;
   if (!npc.still || npc.fighter !== undefined) npc.shove = { x: dx / far * 3.4 * power, z: dz / far * 3.4 * power };
+}
+// On the phone to the police: one hand up at the ear.
+function poseCall(npc, dt) {
+  npc.calling -= dt;
+  const cb = npc.cb, side = limb.set(1, 0, 0).applyQuaternion(npc.group.quaternion).clone(), front = limb.set(0, 0, 1).applyQuaternion(npc.group.quaternion).clone();
+  turnBoneBy(cb.armR, swing.setFromAxisAngle(side, -0.55));
+  turnBoneBy(cb.armR, swing.setFromAxisAngle(front, -0.25));
+  turnBoneBy(cb.foreR, swing.setFromAxisAngle(side, -2.35));
+  turnBoneBy(cb.head, swing.setFromAxisAngle(front, -0.12));
+}
+// Do they slip it altogether? Somebody who is squaring up to him sees it coming now and then, and sways out of the
+// way with a quick step to one side: the fist (or the boot) finds nothing but air.
+export function dodgeNpc(npc, fromPosition) {
+  if (!npc.cb || npc.stun > 0 || npc.dodge > 0 || npc.nose > 0 || (npc.state !== 'chase' && npc.state !== 'strike')) return false;
+  if (npc.state === 'strike' && npc.strikeTime > 0.2 && npc.strikeTime < 0.6) return false; // (in the middle of a swing of their own)
+  if (Math.random() > (npc.duo ? 0.24 : npc.fighter !== undefined ? 0.14 : npc.temper === 'tough' ? 0.2 : npc.temper === 'hothead' ? 0.16 : 0.1)) return false;
+  const position = npc.group.position, dx = position.x - fromPosition.x, dz = position.z - fromPosition.z, far = Math.hypot(dx, dz) || 1;
+  npc.dodge = 0.4;
+  npc.dodgeSide = Math.random() < 0.5 ? -1 : 1;
+  npc.shove = { x: (-dz / far * npc.dodgeSide * 0.8 + dx / far * 0.4) * 3, z: (dx / far * npc.dodgeSide * 0.8 + dz / far * 0.4) * 3 };
+  return true;
+}
+// Swaying out of the way: the body leans off to one side from the hips, and the head goes with it.
+function poseDodge(npc, dt) {
+  npc.dodge -= dt;
+  const w = Math.sin(Math.PI * Math.min(1, Math.max(0, 1 - npc.dodge / 0.4))), cb = npc.cb;
+  const front = limb.set(0, 0, 1).applyQuaternion(npc.group.quaternion).clone(), side = limb.set(1, 0, 0).applyQuaternion(npc.group.quaternion).clone();
+  turnBoneBy(cb.spine, swing.setFromAxisAngle(front, 0.5 * w * npc.dodgeSide));
+  turnBoneBy(cb.head, swing.setFromAxisAngle(front, 0.2 * w * npc.dodgeSide));
+  turnBoneBy(cb.spine, swing.setFromAxisAngle(side, -0.14 * w));
 }
 // Do they get their arms up in time? Only somebody who is squaring up to him already: the tough ones and the boxers most often.
 export function guardNpc(npc) {
@@ -1138,6 +1250,7 @@ for (const { bone, from, to: limp } of npc.deathPose) bone.quaternion.slerpQuate
     }
 
 if (npc.stun > 0) npc.stun -= dt;
+    if (npc.rage > 0) npc.rage -= dt;
     const stunned = npc.stun > 0;
     if (npc.shove) { // knocked back a step by a blow
       position.x += npc.shove.x * dt; position.z += npc.shove.z * dt;
@@ -1186,12 +1299,49 @@ if (npc.stun > 0) npc.stun -= dt;
     npc.choke = (npc.choke || 0) + ((held ? 1 : 0) - (npc.choke || 0)) * Math.min(1, 5 * dt);
     if (held) npc.chokeTime = npcs.grip.time;
 
-    if (held) {
+if (held) {
       // Held by the throat: pulled in close, face to face, and going nowhere.
       position.x += (npcs.grip.spot.x - position.x) * Math.min(1, 6 * dt);
       position.z += (npcs.grip.spot.z - position.z) * Math.min(1, 6 * dt);
       heading = Math.atan2(toPlayerX, toPlayerZ);
       npc.aiming = false;
+    } else if (npc.duo && npc.state !== 'chase' && npc.state !== 'strike') {
+      // The two outside Snappy's. They stand about on the forecourt; when he comes near they stroll over and say
+      // their piece (the tanned one first, then his friend), stand with him a while, and wander back.
+      npc.state = 'idle';
+      npc.again = (npc.again || 0) - dt;
+      if (npc.partner && npc.partner.state !== 'dead') { // (they stand side by side, not one inside the other)
+        const px = position.x - npc.partner.group.position.x, pz = position.z - npc.partner.group.position.z, gap = Math.hypot(px, pz);
+        if (gap < 1.1 && gap > 0.01) { position.x += px / gap * (1.1 - gap) * Math.min(1, 4 * dt); position.z += pz / gap * (1.1 - gap) * Math.min(1, 4 * dt); }
+      }
+      const homeX = npc.spot.x - position.x, homeZ = npc.spot.z - position.z, fromHome = Math.hypot(homeX, homeZ);
+      if (npc.nose > 0) {
+        npc.nose -= dt;
+        heading = Math.atan2(toPlayerX, toPlayerZ);
+      } else if (npc.coming && playerDistance < 17 && !npcs.threat) {
+        heading = Math.atan2(toPlayerX, toPlayerZ);
+        const arm = npc.duo === 'tan' ? 1.7 : 2.3;
+        if (playerDistance > arm + 0.15) { const stride = Math.min(WALK_SPEED * 1.2 * dt, playerDistance - arm); position.x += toPlayerX / playerDistance * stride; position.z += toPlayerZ / playerDistance * stride; pace = 1; }
+        else if (!npc.said) {
+          npc.sayIn = (npc.sayIn ?? (npc.duo === 'tan' ? 0.2 : 3.6)) - dt;
+          if (npc.sayIn <= 0) { npc.said = true; npc.stay = npc.duo === 'tan' ? 5.4 : 1.9; const line = DUO_LINES[npc.duo][npcs.duoTurn % 3]; speak(npc, line, 4.5); sayAloud(line.replace('Snappy\'s', 'Snappys'), npc.duo === 'tan' ? 0 : 1); npcs.quiet = 5; }
+        } else if ((npc.stay -= dt) <= 0) { // enough talk: they start it. Fists up, and in they come, and they keep at it for well over a minute
+          npc.coming = false;
+          if (npc.duo === 'tan') { speak(npc, 'Get him!', 2); sayAloud('Get him!', 0); }
+          Object.assign(npc, { state: 'chase', rage: 80, timer: 80, rageHits: 0, sizeUp: undefined, strikeTime: 0, struck: false });
+        }
+      } else {
+        if (npc.coming) { npc.coming = false; }
+        npc.said = false; npc.sayIn = undefined;
+        if (fromHome > 0.35) { position.x += homeX / fromHome * Math.min(WALK_SPEED * dt, fromHome); position.z += homeZ / fromHome * Math.min(WALK_SPEED * dt, fromHome); heading = Math.atan2(homeX, homeZ); pace = 1; }
+        else {
+          heading = playerDistance < 12 ? Math.atan2(toPlayerX, toPlayerZ) : -Math.PI / 2;
+          if (playerDistance < 9 && npc.again <= 0 && !npcs.threat && npc.duo === 'tan') { // "Yo!": over they both come
+            npcs.duoTurn = (npcs.duoTurn ?? -1) + 1;
+            for (const one of [npc, npc.partner]) if (one && one.state !== 'dead' && !(one.rage > 0)) { one.coming = true; one.again = 45; }
+          }
+        }
+      }
     } else if (npc.gang) {
       // Gang members guard their turf. Come too close, or hurt one, and the whole gang opens fire.
       npc.flashTime = (npc.flashTime || 0) - dt;
@@ -1366,13 +1516,16 @@ if (!stunned) npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1); // (boxers 
       if (!npc.struck && npc.strikeTime >= 0.45) {
         npc.struck = true;
         if (playerDistance < STRIKE_RANGE + 0.6) { // he may have dodged
-          const kind = npc.kind === 'man' ? 'punch' : 'slap';
-          playStrike(kind);
+          // (In a rage he does not stop to watch him fall: quick ones to the head, and every fifth is the big one that puts him down.)
+          const kind = npc.rage > 0 ? (npc.rageHits++ % 5 === 4 ? 'punch' : 'jab') : npc.kind === 'man' ? 'punch' : 'slap';
+          playStrike(kind === 'punch' && npc.rage > 0 ? 'heavy' : kind);
           onStrike?.(kind, npc);
         }
       }
       if (npc.strikeTime >= 1) {
-        if (npc.still) { npc.state = 'idle'; npc.timer = 99; } else if (npc.stream) stroll(npc); else wander(npc, 10, 18); // point made; they walk off
+        if (npc.rage > 0) { npc.state = 'chase'; npc.timer = npc.rage; npc.strikeTime = 0; npc.struck = false; npc.sizeUp = 0.1 + Math.random() * 0.25; } // not finished with him: again, and again
+        else if (npc.duo) { npc.state = 'idle'; npc.timer = 1; }
+        else if (npc.still) { npc.state = 'idle'; npc.timer = 99; } else if (npc.stream) stroll(npc); else wander(npc, 10, 18); // point made; they walk off
       }
     }
 
@@ -1424,6 +1577,9 @@ if (!stunned) npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1); // (boxers 
     if (npc.state === 'strike') poseStrike(npc, playerPosition, Math.min(1, npc.strikeTime));
     if (npc.react && npc.cb) poseReact(npc, dt);
     if (npc.block > 0 && npc.cb) poseBlock(npc, dt);
+    if (npc.dodge > 0 && npc.cb) poseDodge(npc, dt);
+    if (npc.calling > 0 && npc.cb) poseCall(npc, dt);
+    if (npc.nose > 0 && npc.cb && npc.state !== 'dead') poseNose(npc, dt);
     if (npc.gang && npc.aiming) poseAim(npc, playerPosition);
     if (npc.state === 'mug') poseAim(npc, playerPosition); // the knife, held out at him
     if (npc.choke > 0.01) poseChoked(npc, npc.choke, (npc.chokeTime || 0) / CHOKE_TIME);
@@ -1613,7 +1769,7 @@ function joinCrowd(npc, view) {
     npc.tilt.position.y = 0;
     if (npc.deathPose) { for (const { bone, from } of npc.deathPose) bone.quaternion.copy(from); npc.deathPose = null; }
     Object.assign(npc, { health: npc.maxHealth ?? HEALTH, state: 'idle', timer: Math.random() * 2, fall: 0, away: false, first: false, lane, nextLane: null,
-      dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false, cross: null });
+      dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false, cross: null, stabber: false });
     npc.group.position.copy(spot);
     npc.group.rotation.y = lane.area ? Math.random() * Math.PI * 2 : lane.along === 'x' ? npc.dir * Math.PI / 2 : (npc.dir > 0 ? 0 : Math.PI);
     return;
@@ -1640,7 +1796,7 @@ export function stepOut(npcs, x, z, facing = 0) {
   who.tilt.position.y = 0;
   if (who.deathPose) { for (const { bone, from } of who.deathPose) bone.quaternion.copy(from); who.deathPose = null; }
   Object.assign(who, { health: who.maxHealth ?? HEALTH, state: 'idle', timer: 1.1, fall: 0, away: false, first: false, lane, nextLane: null,
-    dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false, cross: null });
+    dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false, cross: null, stabber: false });
   who.group.position.set(x, 0, z);
   who.group.rotation.y = facing;
   who.group.visible = true;
@@ -1924,12 +2080,12 @@ export function reviveNpc(npc) {
   npc.timer = 99;
   npc.getUp = false;
 }
-// Thrown to the floor: he lies there for `seconds`, then gets up again.
+// Thrown to the floor: he stays down (nobody gets back up any more), and is replaced like anyone else who is out cold.
 export function floorNpc(npc, byPosition, seconds) {
   if (npc.state === 'dead') return;
   const position = npc.group.position;
   npc.group.rotation.y = Math.atan2(byPosition.x - position.x, byPosition.z - position.z);
-  Object.assign(npc, { state: 'dead', fall: 0, timer: seconds, getUp: true, fallWay: FALL_WAYS[0], aiming: false });
+  Object.assign(npc, { state: 'dead', fall: 0, timer: Math.max(seconds, npc.officer ? OFFICER_RESPAWN : RESPAWN_TIME), getUp: false, fallWay: FALL_WAYS[0], aiming: false });
   npc.deathPose = makeDeathPose(npc);
 }
 
@@ -2079,17 +2235,19 @@ export function scareNpc(npc, seconds) {
 }
 export function provokeNpc(npc) {
   if (npc.state === 'dead' || npc.state === 'strike' || npc.officer) return; // (officers just arrest you)
+  if (npc.duo === 'tan') return;                                           // (he is too busy with his nose; it is his friend who comes)
   if (npc.gang) { npc.crew.alert = 25; return; } // hurt one and the whole gang turns on you
   // What they do about it depends on who they are: the timid run, a hothead will not let it go, and most give up after a bit.
   if (npc.temper === 'timid' && !npc.armed) { speak(npc, pick(HIT_BACK.timid)); npc.talkTime = 0; npc.state = 'flee'; npc.timer = 9; return; }
   if (npc.fighter === undefined) speak(npc, pick(HIT_BACK[npc.temper] || ANGRY));
   npc.state = 'chase';
-  npc.timer = { hothead: 30, tough: 20, grumpy: 15, friendly: 7 }[npc.temper] || 12; // seconds before they give up the chase
+  npc.timer = { hothead: 60, tough: 45, grumpy: 30, friendly: 15 }[npc.temper] || 25; // seconds before they give up the chase
 }
 
 // A bullet fired from `shooterPosition` has hit this NPC. Returns true if it killed them.
 export function hitNpc(npc, shooterPosition, damage = DAMAGE, way = null) {
   if (npc.state === 'dead') return false;
+  if (npc.duo === 'tan' && way) noseHit(npc);                              // a fist (or a boot) in the face
   npc.health -= damage;
   if (npc.health <= 0) {
     const position = npc.group.position;
