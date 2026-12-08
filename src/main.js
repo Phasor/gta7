@@ -14,7 +14,7 @@ import { createGunShop, updateGunShop } from './gunshop.js';
 import { createCity, updateCity, WHEEL, REDS } from './city.js';
 import { sfx, updateSound } from './sound.js';
 import { createRadios, updateRadio, nextStation, stationName, radioState } from './radio.js';
-import { createSea, updateSea, shelterIslands, updateJetSkis, jetSkiNear, seaLanding, fishingBoatNear, castOff, leaveFishingBoat, updateFishingBoat, climbAboardSpot, onBoat } from './sea.js';
+import { createSea, updateSea, shelterIslands, addJetSki, updateJetSkis, jetSkiNear, seaLanding, fishingBoatNear, castOff, leaveFishingBoat, updateFishingBoat, climbAboardSpot, onBoat } from './sea.js';
 import { createTurfs, updateTurfs } from './gangs.js';
 import { makeFish, rollCatch, createFishStall, SHOW_LENGTH } from './fishing.js';
 import { createPoliceStation, updatePoliceStation, makePatrolCar } from './policestation.js';
@@ -33,10 +33,12 @@ import { createTraffic, updateTraffic, createIslandTraffic, updateIslandTraffic,
 import { createMap, updateMap, toggleMap } from './map.js';
 import { createAirport, updateAirport, updatePlane, resetPlane, onJamaica } from './airport.js';
 import { createCuba } from './cuba.js';
+import { createBahamas, onBahamas } from './bahamas.js';
 import { createPrison, updatePrison, PRISON_PLAN } from './prison.js';
 import { createArcade, createArcadeGames } from './arcade.js';
 import { createSkatePark, buildBoard } from './skate.js';
 import { createArmyBase, FORT } from './army.js';
+import { createLab } from './lab.js';
 import { createClothesShop, OUTFITS, ACCESSORIES, dyeSuit, makeAccessory } from './clothes.js';
 import { createBurgerBar } from './burger.js';
 import { buildSolids, pushOutSolids, pushOutPerson, pushOutCar, showSolids, solids } from './solid.js';
@@ -46,7 +48,7 @@ import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
 import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
 import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind, sea as seaNow, swellAt, pushOut } from './world.js';
 import { createGun, updateGun, fireGun, createDisplayGun, setWeapon, emitSmoke, emitBloodMist, emitSteam } from './gun.js';
-import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug, arrestNpc, scareNpc, stepOut, reactNpc, guardNpc, dodgeNpc } from './npc.js';
+import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug, arrestNpc, scareNpc, stepOut, reactNpc, guardNpc, dodgeNpc, alarmNpcs, noiseAt, bloodyFace, stabMark, woundNpc } from './npc.js';
 
 const MAP_SIZE = 2800;    // playable area, metres along each side (big enough to reach the city)
 const GROUND_SIZE = 3200; // the grass carries on past the edge so the horizon looks endless
@@ -193,6 +195,8 @@ const saved = (() => { try { return JSON.parse(localStorage.getItem('gta7-save')
 let money = saved.money ?? 1500;   // the cash in his pocket: he loses it if he dies
 let jmoney = saved.jmoney ?? 0; // Jamaican dollars in his pocket, for spending on the island
 let bank = saved.bank ?? 0;       // what he has paid in at a cash machine: that is safe
+let bankGift = false;             // a one-off G$ 1,000 paid into the bank (once per browser, and never again)
+try { if (!localStorage.getItem('gta7-gift-1000')) { localStorage.setItem('gta7-gift-1000', '1'); bank += 1000; bankGift = true; localStorage.setItem('gta7-save', JSON.stringify({ ...saved, bank })); } } catch { /* no storage */ }
 const owned = new Set(saved.owned || []);
 if (new URLSearchParams(location.search).has('gun')) owned.add('pistol'); // test views start armed
 owned.add('camo'); // his own special rifle: nobody sells it and nobody else has one. Press 7 to carry it.
@@ -910,26 +914,25 @@ function isBad(who) {
   return !!who && !who.officer && (!!who.gang || !!who.armed || !!who.stabber || !!who.duo || // (the two outside Snappy's start it themselves: nobody minds what happens to them)
      who.state === 'mug' || who.state === 'chase' || who.state === 'strike' || reports.some((one) => one.npc === who && one.kind === 'wanted'));
 }
-// Who saw it: anybody ordinary within thirty metres of where it happened, on their feet, with nothing else on their mind.
-const SEEN_FROM = 30, CALL_TIME = 6;
+// Who saw it: anybody ordinary within thirty metres who was looking that way, with nothing solid in between (or, for
+// a gunshot, anybody near enough to hear it). The people themselves work that out: see alarmNpcs.
+const CALL_TIME = 8;
 let call911 = null; // { caller, time, level, x, z, retry, said }
 const callEl = overlay('display:none;left:18px;top:54px;font-weight:bold;font-size:16px;color:#fff3e0;background:rgba(150,95,10,0.9);padding:5px 14px;border-radius:8px');
-function witnesses(x, z, y, except = null) {
-  return npcs.filter((one) => one !== except && !one.away && !one.gang && !one.duo && !one.officer && one.fighter === undefined && !one.inmate && (one.state === 'idle' || one.state === 'walk')
-    && npcs.grip?.victim !== one && Math.abs(one.group.position.y - y) < 3 && Math.hypot(one.group.position.x - x, one.group.position.z - z) < SEEN_FROM)
-    .sort((a, b) => Math.hypot(a.group.position.x - x, a.group.position.z - z) - Math.hypot(b.group.position.x - x, b.group.position.z - z));
-}
+const canRing = (one) => !one.away && (one.state === 'idle' || one.state === 'walk' || one.state === 'flee') && npcs.grip?.victim !== one;
 // A crime. If the police are after him already, or an officer is near enough to see, they know at once. Otherwise it
 // depends on who saw it: nobody, and nothing happens; somebody, and they get their phone out.
-function commitCrime(level = 1) {
+function commitCrime(level = 1, loud = false) {
   if (jailed > 0 || arresting) return;
   const here = player.group.position;
+  const saw = alarmNpcs(npcs, here.x, here.y, here.z, level, loud).filter(canRing); // (heads turn, whether or not anybody rings)
   if (wanted > 0) return policeKnow(level);
   if ((npcs.officers || []).some((cop) => cop.state !== 'dead' && Math.abs(cop.group.position.y - here.y) < 4 && Math.hypot(cop.group.position.x - here.x, cop.group.position.z - here.z) < 45)) return policeKnow(level);
-  if (call911) { call911.level = Math.max(call911.level, level); if (!call911.caller) call911.retry = Math.min(call911.retry, 0.6); return; } // (one is ringing them already; this just makes it worse)
-  const saw = witnesses(here.x, here.z, here.y);
+  if (call911) { call911.level = Math.max(call911.level, level); for (const one of saw) if (!call911.saw.includes(one)) call911.saw.push(one); if (!call911.caller) call911.retry = Math.min(call911.retry, 0.6); return; } // (one is ringing them already; this just makes it worse)
   if (!saw.length) { if (gameTime - (commitCrime.toldAt ?? -99) > 8) { commitCrime.toldAt = gameTime; toast('Nobody saw that.'); } return; }
-  call911 = { caller: saw[Math.min(saw.length - 1, Math.floor(Math.random() * 2))], time: 0, level, x: here.x, z: here.z, y: here.y, retry: 0, said: 0 };
+  call911 = { caller: saw[Math.min(saw.length - 1, Math.floor(Math.random() * 2))], time: 0, level, x: here.x, z: here.z, y: here.y, retry: 0, said: 0, saw, tried: [] };
+  call911.tried.push(call911.caller);
+  call911.caller.hungUp = false;
   sfx('error');
   toast(`${call911.caller.name || 'Somebody'} saw that, and is ringing the police! Stop them before the call goes through.`);
 }
@@ -941,17 +944,18 @@ function updateWitness(dt) {
   if (!who) { // the call was cut off: does anybody else who saw it pick up a phone?
     callEl.textContent = '📞 Call cut off…';
     if ((call911.retry -= dt) > 0) return;
-    const next = witnesses(call911.x, call911.z, call911.y)[0];
+    const next = call911.saw.find((one) => canRing(one) && !call911.tried.includes(one));
     if (!next) { call911 = null; return toast('Nobody else saw it. Nobody rings the police.'); }
     Object.assign(call911, { caller: next, time: 0, said: 0 });
+    call911.tried.push(next);
+    next.hungUp = false;
     return toast(`${next.name || 'Somebody else'} saw it too, and is ringing the police now!`);
   }
-  if (who.away || who.state === 'dead' || (who.state !== 'idle' && who.state !== 'walk') || npcs.grip?.victim === who) { // stopped: knocked down, throttled, scared off or sent running
+  if (who.away || who.state === 'dead' || who.hungUp || who.state === 'chase' || who.state === 'strike' || npcs.grip?.victim === who) { // stopped: knocked down, throttled, scared off or sent running
     call911.caller = null;
     call911.retry = 2.2;
     return toast('You stopped the call.');
   }
-  who.state = 'idle'; who.timer = Math.max(who.timer, 1.5);   // they stand where they are, phone to their ear
   who.calling = 0.3;
   who.approach = 0;
   call911.time += dt;
@@ -1066,6 +1070,7 @@ function payBail() {
   toast(how);
 }
 function updatePolice(dt) {
+  if (testView.has('crime') && gameTime > 3 && !updatePolice.crimed) { updatePolice.crimed = true; commitCrime(Number(testView.get('crime')) || 1, testView.has('loud')); console.log('TEST crime: ' + (call911 ? 'caller ' + call911.caller.name + ', saw ' + call911.saw.length : 'nobody saw') + ', noticed ' + npcs.filter((one) => one.notice).length); } // ?crime: a crime where he stands
   if (testView.has('wanted') && wanted <= 0 && jailed <= 0 && !arresting && !updatePolice.done) { updatePolice.done = true; policeKnow(Number(testView.get('wanted')) || 1); } // ?wanted starts a chase
   if (testView.has('jail') && !updatePolice.done) { updatePolice.done = true; jailed = 999; lockUp = testView.get('jail') === 'kingston' ? airport.police : testView.get('jail') === 'miami' ? miamiPD.userData : testView.get('jail') === 'palm' ? policeStation.userData : prison; player.group.position.copy(lockUp.cell); }
   if (wanted > 0) {
@@ -1214,11 +1219,64 @@ function stainGround(x, y, z, size) {
 const mistSpot = new THREE.Vector3();
 // Somebody who has taken five blows or more bleeds properly: a spray, and a pool spreading on the ground.
 let blowsOnMe = 0;
+// Blood goes on dripping from somebody who has been properly hurt, wherever they go; and it pools under them when
+// they are down. Teeth, knocked out, skitter away across the ground. And the thing from the cell takes a moment over it.
+const bleeders = [], teeth = [];
+let goreTick = 0, mauled = 0, maulTick = 0;
+function spitTeeth(target, from) {
+  const head = target.group.position, dx = head.x - from.x, dz = head.z - from.z, far = Math.hypot(dx, dz) || 1;
+  for (let n = 0, many = 1 + (Math.random() < 0.4 ? 1 : 0); n < many; n++) {
+    let tooth = teeth.find((one) => one.rest > 25);
+    if (!tooth) { if (teeth.length >= 14) return; tooth = { mesh: new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.016, 0.009), new THREE.MeshStandardMaterial({ color: 0xf3efe2, roughness: 0.3 })), v: new THREE.Vector3(), rest: 0, floor: 0, spin: 0 }; scene.add(tooth.mesh); teeth.push(tooth); }
+    const side = (Math.random() - 0.5) * 2.4;
+    tooth.mesh.position.set(head.x, head.y + 1.55, head.z);
+    tooth.mesh.visible = true;
+    tooth.v.set((dx / far) * (1.6 + Math.random() * 1.8) - (dz / far) * side, 1.4 + Math.random() * 1.6, (dz / far) * (1.6 + Math.random() * 1.8) + (dx / far) * side);
+    Object.assign(tooth, { rest: 0, floor: head.y + 0.008, spin: 20 + Math.random() * 20, bounced: 0 });
+  }
+}
+function updateGore(dt) {
+  for (const tooth of teeth) {
+    if (!tooth.mesh.visible) continue;
+    if (tooth.bounced < 3) {
+      tooth.v.y -= 9.8 * dt;
+      tooth.mesh.position.addScaledVector(tooth.v, dt);
+      tooth.mesh.rotation.x += tooth.spin * dt; tooth.mesh.rotation.z += tooth.spin * 0.7 * dt;
+      if (tooth.mesh.position.y <= tooth.floor) { tooth.mesh.position.y = tooth.floor; tooth.v.y *= -0.35; tooth.v.x *= 0.5; tooth.v.z *= 0.5; tooth.bounced++; }
+    } else if ((tooth.rest += dt) > 30) tooth.mesh.visible = false;
+  }
+  if ((goreTick -= dt) <= 0) {
+    goreTick = 0.9;
+    for (let i = bleeders.length - 1; i >= 0; i--) {
+      const one = bleeders[i], at = one.group.position;
+      if (one.away || gameTime - (one.blowAt ?? -99) > 50) { one.pooled = 0; bleeders.splice(i, 1); continue; }
+      if (Math.hypot(at.x - player.group.position.x, at.z - player.group.position.z) > 50) continue;
+      if (one.state === 'dead') { one.pooled = (one.pooled || 0) + 1; if (one.pooled <= 7) stainGround(at.x + (Math.random() - 0.5) * 0.5, at.y, at.z + (Math.random() - 0.5) * 0.5, 0.2 + one.pooled * 0.07); } // it spreads under them
+      else stainGround(at.x + (Math.random() - 0.5) * 0.3, at.y, at.z + (Math.random() - 0.5) * 0.3, 0.04 + Math.random() * 0.05);
+    }
+  }
+  if (mauled > 0) { // it has him down
+    const at = player.group.position;
+    mauled -= dt;
+    hurt = 1;
+    if ((maulTick -= dt) <= 0) {
+      maulTick = 0.2;
+      emitBloodMist(gun, mistSpot.set(at.x, at.y + 0.5, at.z));
+      stainGround(at.x + (Math.random() - 0.5) * 1.2, at.y, at.z + (Math.random() - 0.5) * 1.2, 0.2 + Math.random() * 0.35);
+      playStrike(Math.random() < 0.5 ? 'punch' : 'heavy');
+      cam.yaw += (Math.random() - 0.5) * 0.05;
+    }
+    if (mauled <= 0) { deathCause = 'You opened the cell. Specimen 7 had not been fed.'; hurtPlayer(9999); }
+  }
+}
 function bloody(target) {
   target.blows = (gameTime - (target.blowAt ?? -99) > 60 ? 0 : target.blows || 0) + 1; // (a minute without being hit and the count starts again)
   target.blowAt = gameTime;
-  if (target.blows < 5) return;
   const at = target.group.position;
+  bloodyFace(target, target.blows);                                          // it shows on their face, a little more each time
+  if (target.blows >= 2) stainGround(at.x + (Math.random() - 0.5) * 0.5, at.y, at.z + (Math.random() - 0.5) * 0.5, 0.05 + Math.min(0.12, target.blows * 0.015)); // and spots the pavement
+  if (target.blows >= 3 && !bleeders.includes(target)) bleeders.push(target);
+  if (target.blows < 5) return;
   emitBloodMist(gun, mistSpot.set(at.x, at.y + 1.3, at.z));
   for (let i = 0; i < 3; i++) stainGround(at.x + (Math.random() - 0.5) * 0.9, at.y, at.z + (Math.random() - 0.5) * 0.9, 0.22 + Math.random() * 0.3 + Math.min(0.3, (target.blows - 5) * 0.05));
 }
@@ -1808,7 +1866,7 @@ function startThrow() {
 }
 function landBlow(target, damage, shove, kick = false) {
   const here = player.group.position, facing = player.group.rotation.y;
-  const knockedOut = hitNpc(target, here, ringBlow(target, damage * (1 + 0.15 * stats.strength)), 'back');
+  const knockedOut = hitNpc(target, here, ringBlow(target, damage * (1 + 0.15 * stats.strength)), kick ? 'fold' : 'back');
   playStrike(kick ? 'kick' : 'punch');
   bloody(target);
   if (kick && !testView.has('sim')) hitStop = 0.07;
@@ -1906,6 +1964,8 @@ function sayIt() {
   speak(me, text, 4);
   setTimeout(() => { // they take a moment, then answer
     if (who.state === 'dead' || who.dead > 0 || who.away) return;
+    if (who.spot?.rifle) return armyAnswer(who, text);                       // a soldier: he wants the code
+    if (who.spot?.labDesk) return labAnswer(who, text);                       // the sergeant in Medical Unit 9: he only wants one thing
     const answer = replyTo(who, text, friends);
     if (answer.friend) addFriend(who.name);
     speak(who, answer.text, 4.5);
@@ -2357,7 +2417,7 @@ function mechanicJob() {
 let blackMarket = false, swipe = 0, swipeAt = 0;
 const marketEl = overlay('display:none;left:50%;top:50%;transform:translate(-50%,-50%);width:430px;max-width:86%;background:rgba(12,12,14,0.95);border:2px solid #d9141e;border-radius:12px;padding:16px 20px;color:#f3e9d2;font-size:15px;z-index:5');
 function hotPrice(car) {
-  if (car.own || car.plane || !car.stolen) return 0;
+  if (car.plane || car.ferry || (!car.stolen && !car.own)) return 0; // (his own he can sell too: and it comes back)
   const worth = Math.round(((car.baseTop ?? car.topSpeed ?? 30) * 9 + (/sports|classic/.test(car.name) ? 160 : /police|patrol/.test(car.name) ? 220 : 0)) / 10) * 10;
   return Math.max(20, worth - (car.dents || 0) * 25);
 }
@@ -2365,8 +2425,8 @@ function drawBlackMarket(car) {
   const price = hotPrice(car);
   marketEl.innerHTML = `<div style="font-size:21px;font-weight:bold;color:#ff3b30;letter-spacing:2px">BLACK MARKET</div>
     <div style="margin:6px 0 10px;opacity:0.85">Mick wipes his hands and lowers his voice. "I know a man who buys cars. No papers, no questions."</div>
-    <div style="padding:9px 0;border-top:1px solid #3a2a2a;border-bottom:1px solid #3a2a2a">${car.own ? `Your own ${car.name}. "That one is yours. I only deal in the other kind."` : car.plane ? '"An aeroplane? Do I look like an airport?"' : !car.stolen ? `This ${car.name} is not stolen. "Bring me something hot."`
-      : `<b>Stolen ${car.name}</b><span style="float:right;color:#8fe08f;font-weight:bold">G$ ${price}</span><div style="font-size:12.5px;opacity:0.75;margin-top:3px">${car.dents ? `${car.dents} dent${car.dents > 1 ? 's' : ''}: G$ ${car.dents * 25} off. Bring them in clean for the best price.` : 'Not a mark on it: top price.'}</div>`}</div>
+    <div style="padding:9px 0;border-top:1px solid #3a2a2a;border-bottom:1px solid #3a2a2a">${car.plane ? '"An aeroplane? Do I look like an airport?"' : !car.stolen ? `This ${car.name} is not stolen. "Bring me something hot."`
+      : `<b>${car.own ? "Your own" : "Stolen"} ${car.name}</b>${car.own ? `<div style="font-size:12.5px;opacity:0.75;margin-top:3px">"Yours? Fine. And if it should happen to turn up at your place again in a couple of minutes, I know nothing."</div>` : ""}<span style="float:right;color:#8fe08f;font-weight:bold">G$ ${price}</span><div style="font-size:12.5px;opacity:0.75;margin-top:3px">${car.dents ? `${car.dents} dent${car.dents > 1 ? 's' : ''}: G$ ${car.dents * 25} off. Bring them in clean for the best price.` : 'Not a mark on it: top price.'}</div>`}</div>
     <div style="margin-top:10px;opacity:0.8">${price ? 'Press E to sell it  ·  ' : ''}swipe right ▶ to go back</div>`;
 }
 function sellHotCar() {
@@ -2380,13 +2440,14 @@ function sellHotCar() {
   money += price;
   sfx('coin'); sfx('wrench');
   showMoney(); persist();
-  toast(`Mick counts out G$ ${price} and drives the ${car.name} round the back. "Never saw you. Never saw the car."`);
+  toast(`Mick counts out G$ ${price} and drives the ${car.name} round the back. "Never saw you. Never saw the car."${car.own ? " It will be back where you keep it in a couple of minutes." : ""}`);
+  const back = car.start || (car.own ? { x: car.group.position.x, y: car.group.position.y, z: car.group.position.z, heading: car.heading ?? car.group.rotation.y } : null); // where it turns up again
   // The car is gone. If it had a place of its own (a parked car), another turns up there in a couple of minutes.
   for (const dent of car.dentMeshes || []) car.group.remove(dent);
   Object.assign(car, { dents: 0, dentMeshes: [], topSpeed: car.baseTop ?? car.topSpeed, stolen: false, speed: 0 });
   car.group.visible = false;
   car.group.position.y = -200;
-  if (car.start) setTimeout(() => { car.group.position.set(car.start.x, car.start.y, car.start.z); car.group.rotation.y = car.heading = car.start.heading; car.group.visible = true; }, 120000);
+  if (back) setTimeout(() => { car.group.position.set(back.x, back.y, back.z); car.group.rotation.y = car.heading = back.heading; car.group.visible = true; }, 120000);
   else { const at = vehicles.indexOf(car); if (at >= 0) vehicles.splice(at, 1); }
   if (truck === car) truck = homeTruck;
   blackMarket = false;
@@ -2427,7 +2488,7 @@ function updateRoads(dt) {
   const blockers = onFoot ? [{ x: here.x, z: here.z, r: 0.7 }] : [];
   for (const one of vehicles) blockers.push({ x: one.group.position.x, z: one.group.position.z, r: 2.3 });
   for (const one of npcs) if (!one.away && one.state !== 'dead' && one.group.position.z > -7.6 && one.group.position.z < -1.4) blockers.push({ x: one.group.position.x, z: one.group.position.z, r: 0.5 });
-  updateTraffic(traffic, dt, npcs.view, blockers, (car) => { if (Math.hypot(car.group.position.x - here.x, car.group.position.z - here.z) < 45) sfx('horn'); });
+  updateTraffic(traffic, dt, npcs.view, blockers, (car) => { if (Math.hypot(car.group.position.x - here.x, car.group.position.z - here.z) < 45) { sfx('horn'); noiseAt(npcs, car.group.position.x, car.group.position.z, 16); } });
   for (const car of traffic) {
     if (!car.active) continue;
     const dx = here.x - car.group.position.x, dz = here.z - car.group.position.z;
@@ -2495,6 +2556,7 @@ function updateRoads(dt) {
 function roadPrompts() {
   if (fillSpot()) { const at = fillSpot(); usePrompt.textContent = at === 'charge' ? `Scooter charging  ·  press 1 for a full charge, G$ ${CHARGE_PRICE}` : `Gator Gas  ·  1: quarter tank G$ 10  ·  2: half tank G$ 20  ·  3: full tank G$ 30`; usePrompt.style.display = 'block'; return; }
   if (trip?.ferry) { usePrompt.textContent = 'On the ferry to Miami. Enjoy the crossing.'; usePrompt.style.display = 'block'; return; }
+  if (atCellLock() && !chatOpen) { usePrompt.textContent = 'Press E to open the cell'; usePrompt.style.display = 'block'; return; }
   if (atThreads() && !wearOpen && !chatOpen) { usePrompt.textContent = 'Press E to look at the clothes and accessories'; usePrompt.style.display = 'block'; return; }
   if (arcadeSpot() >= 0 && !arcadeGames.playing && !chatOpen) { usePrompt.textContent = `Press E to play ${arcadeHall.cabinets[arcadeSpot()].name}  ·  G$ ${ARCADE_PRICE}`; usePrompt.style.display = 'block'; return; }
   if (ferryDesk() && !chatOpen) { usePrompt.textContent = `Press E to take the ferry to Miami  ·  G$ ${FERRY_FARE}`; usePrompt.style.display = 'block'; return; }
@@ -2528,9 +2590,15 @@ const airport = createAirport(scene);
 const islandTraffic = createIslandTraffic(scene, renderer, airport.islandRoad); // cars and motorbikes on Jamaica's road
 // Cuba, north of Jamaica: another place the planes fly to.
 const cuba = createCuba(scene, renderer);
-shelterIslands(seaParts); // (the lagoons round both islands are sheltered from the big waves)
 airport.stations.push(cuba.station);
 airport.tills.push(...cuba.tills);
+// The Bahamas, south-east of Miami: four sandy cays on a shallow bank. Planes fly there too, and so can a jet ski.
+const bahamas = createBahamas(scene);
+airport.stations.push(bahamas.station);
+airport.tills.push(...bahamas.tills);
+city.casino.slots.push(...bahamas.slots);        // (the slot machines on the Lucky Gator work like the ones in town)
+for (const ski of bahamas.skis) addJetSki(seaParts, ski.x, ski.z, ski.heading, ski.hull, ski.trim);
+shelterIslands(seaParts); /* the lagoons round the islands, and the bank in the Bahamas, are sheltered from the big waves */
 
 // --- Nothing can be walked through ------------------------------------------------------------------
 // Once everything has been built, whatever is drawn and stands in the way is made solid (see solid.js). Each frame
@@ -2730,7 +2798,7 @@ function sailTrip(dt) {
 // --- Plane tickets ---------------------------------------------------------------------------------
 // The check-in desk at Miami Airport, and the ticket huts on Jamaica and at the Palm Ave airfield,
 // sell seats on the yellow airliner. Buy one and it flies you there.
-const FARES = { 'miami-key': 60, 'miami-palm': 20, 'key-palm': 70, 'miami-cuba': 70, 'key-cuba': 40, 'palm-cuba': 80 }, TOUR_FARE = 15;
+const FARES = { 'miami-key': 60, 'miami-palm': 20, 'key-palm': 70, 'miami-cuba': 70, 'key-cuba': 40, 'palm-cuba': 80, 'miami-bahamas': 45, 'key-bahamas': 50, 'palm-bahamas': 60, 'cuba-bahamas': 65 }, TOUR_FARE = 15;
 const fare = (a, b) => FARES[`${a.key}-${b.key}`] ?? FARES[`${b.key}-${a.key}`];
 let ticketOpen = false, trip = null;
 const afterFade = (then) => (testView.has('ticket') || testView.has('ferry') ? then() : setTimeout(then, 900)); // (straight away when testing)
@@ -2748,7 +2816,7 @@ function setTickets(open) {
   ticketOpen = open;
   shopEl.style.display = open ? 'block' : 'none';
   if (!open) return;
-  const from = ticketDesk(), blurbs = { cuba: 'Old pastel streets, classic cars, a domed capitol and the Sierra Maestra', key: 'The island, far out to sea. Beaches, jungle and the Blue Mountains', palm: 'The grass strip behind the houses on Palm Ave', miami: 'The big airport, by the towers' };
+  const from = ticketDesk(), blurbs = { bahamas: 'Tiny sandy cays in clear shallow water: a beach bar, huts, and a casino boat at the pier', cuba: 'Old pastel streets, classic cars, a domed capitol and the Sierra Maestra', key: 'The island, far out to sea. Beaches, jungle and the Blue Mountains', palm: 'The grass strip behind the houses on Palm Ave', miami: 'The big airport, by the towers' };
   shopEl.innerHTML = `<div style="font-size:22px;font-weight:bold;margin-bottom:4px">Gator Air tickets</div>
     <div style="margin-bottom:10px">"Where to?" &nbsp;·&nbsp; You are at <b>${from.name}</b> &nbsp;·&nbsp; You have <b>G$ ${money.toLocaleString('en-US')}</b></div>` +
     ticketChoices(from).map((choice, i) => `<div style="display:flex;gap:14px;padding:7px 0;border-top:1px solid rgba(243,230,192,0.25)"><b style="width:26px">${i + 1}</b>
@@ -2756,7 +2824,7 @@ function setTickets(open) {
     '<div style="margin-top:12px;opacity:0.8">Press a number to buy and board &nbsp;·&nbsp; E to leave</div>';
 }
 function ticketKey(code) {
-  const from = ticketDesk(), choice = from && ticketChoices(from)[['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(code)];
+  const from = ticketDesk(), choice = from && ticketChoices(from)[['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].indexOf(code)];
   if (!choice) return;
   if (storm > 0.1 || (stormDay() && hourNow > STORM_FROM - 0.5 && hourNow < STORM_TO)) return sfx('error'), toast('All flights are cancelled until the hurricane has passed.');
   if (money < choice.price) return sfx('error'), toast(`That ticket is G$ ${choice.price}. You only have G$ ${money} on you.`);
@@ -2962,6 +3030,13 @@ Object.assign(TILLS, { cubabar: { title: 'Bar La Plaza', greeting: '¿Qué quier
   { key: 'beer', name: 'Mojito', price: 6, amount: 1, blurb: 'Rum, lime and mint. Goes in your bag: press 5 to drink it (it counts as a beer)' },
   { name: 'Cuban sandwich', price: 8, blurb: 'Pork, ham, cheese and pickle, pressed hot: +40 health', use: heal(40, 'Hot, crisp and dripping. Perfect.') },
   { key: 'cigarettes', name: 'Box of cigars', price: 25, amount: 5, blurb: 'Five hand-rolled cigars. Press 4 to smoke one' },
+] } });
+// The Sandbar, on Gator Cay in the Bahamas.
+Object.assign(TILLS, { sandbar: { title: 'The Sandbar', greeting: 'What can I get you, boss?', items: [
+  { name: 'Coconut water', price: 3, blurb: 'Straight from the nut, with a straw: +15 health', use: heal(15, 'Cold and sweet. You feel better already.') },
+  { key: 'beer', name: 'Rum punch', price: 6, amount: 1, blurb: 'Goes in your bag: press 5 to drink it (it counts as a beer)' },
+  { name: 'Conch fritters', price: 7, blurb: 'A basket of them, hot from the fryer: +35 health', use: heal(35, 'Crisp outside, soft inside. You eat the lot.') },
+  { name: 'Iced coffee', price: 4, blurb: 'Strong, with a lot of ice: run faster for a minute', use: boost(60, 'That woke you up.') },
 ] } });
 // The shops in La Habana. Gator Bucks, like the bar.
 const sip = (amount, words) => () => { health = Math.min(100, health + amount); showHealth(); sfx('drink'); toast(words); };
@@ -3394,7 +3469,7 @@ const prints = Array.from({ length: 70 }, () => {
   return print;
 });
 let nextPrint = 0, strideLeft = 0, leftFoot = false, printFrom = null;
-const onSand = (x, z) => (x > seaParts.shoreX - 39.5 && x < seaParts.shoreX + 3 && Math.abs(z) < 350) || (x > 2300 && onJamaica(x, z, 1.0) && !onJamaica(x, z, 0.93));
+const onSand = (x, z) => (x > seaParts.shoreX - 39.5 && x < seaParts.shoreX + 3 && Math.abs(z) < 350) || (x > 2300 && onJamaica(x, z, 1.0) && !onJamaica(x, z, 0.93)) || onBahamas(x, z);
 function updateFootprints(dt) {
   for (const print of prints) {
     if (!print.visible) continue;
@@ -3568,6 +3643,7 @@ const PANIC = ['HE HAS A GUN!', 'RUN!', 'Get down!', 'Somebody help!', 'Call the
 let dodgeTalk = 0;
 const bystanders = (range, from = player.group.position) => npcs.filter((one) => !one.away && one.state !== 'dead' && !one.officer && !one.gang && one.fighter === undefined && Math.hypot(one.group.position.x - from.x, one.group.position.z - from.z) < range && Math.abs(one.group.position.y - from.y) < 3);
 function shotsFired() {
+  noiseAt(npcs, player.group.position.x, player.group.position.z, 70);     // heads turn a long way off
   bystanders(30).forEach((one, n) => {
     if (one.state === 'chase' || one.state === 'strike' || one.state === 'mug') return; // (anybody already fighting him carries on)
     if (one.temper === 'tough' || (one.temper === 'hothead' && Math.random() < 0.5)) { if (n < 3) speak(one, any(['Put that away, tough guy.', 'You do not scare me.', 'Somebody take that off him.']), 2.5); return; } // (not everybody runs)
@@ -3576,6 +3652,7 @@ function shotsFired() {
   });
 }
 function headsTurn(range = 24) { // something loud has happened where he is
+  noiseAt(npcs, player.group.position.x, player.group.position.z, range + 20);
   bystanders(range).forEach((one, n) => {
     if (one.state !== 'idle' && one.state !== 'walk') return;
     one.state = 'idle'; one.timer = 3 + Math.random() * 2; one.talkTime = 3 + Math.random() * 2; // they stop, and look
@@ -4409,13 +4486,14 @@ const TAXI_STOPS = [
   { land: 'cuba', name: 'La Habana, the plaza', x: 2676, z: -915.5, car: [2673, -918.5, Math.PI / 2] },
   { land: 'cuba', name: 'Cuba airstrip', x: 2753.5, z: -872, car: [2751, -875, 0] },
 ];
-const landHere = () => (player.group.position.x < 1500 ? 'main' : player.group.position.z < -500 ? 'cuba' : 'jamaica');
+const landHere = () => (player.group.position.x < 1500 ? 'main' : player.group.position.z < -500 ? 'cuba' : player.group.position.z > 450 && player.group.position.x < 2450 ? 'bahamas' : 'jamaica');
 const taxiFare = (stop) => 5 + Math.round(Math.hypot(stop.x - player.group.position.x, stop.z - player.group.position.z) / 40);
 function taxiApp() {
   sfx('click');
   if (cab) { phoneNote = '<b>Taxi:</b> "Your cab is already on its way."'; return drawPhone(); }
   if (wanted > 0) { phoneNote = '<b>Taxi:</b> "Police are all over you, pal. Call back when they are not."'; return drawPhone(); }
   if (driving || boating || trip) { phoneNote = '<b>Taxi:</b> "You are already in something. Get out first."'; return drawPhone(); }
+  if (landHere() === 'bahamas') { phoneNote = '<b>Taxi:</b> "The Bahamas? No roads out there, pal. Walk, swim or take a jet ski."'; return drawPhone(); }
   taxiMenu = TAXI_STOPS.filter((stop) => stop.land === landHere()); // (every stop, always in the same order with the same numbers)
   phoneNote = '<div style="font-size:11px;color:#ffd75a;margin-bottom:4px">GATOR CABS · where to?</div>' + taxiMenu.map((stop, i) => `<div style="display:flex;gap:8px;margin:2px 0"><b style="color:#5fc8f0">${i + 1}</b><span style="flex:1">${stop.name}</span><span>G$ ${taxiFare(stop)}</span></div>`).join('') + '<div style="font-size:11px;opacity:0.7;margin-top:4px">Press a number · H to cancel</div>';
   drawPhone();
@@ -4587,17 +4665,60 @@ function updateScooters() {
 // be flown (F, like any other plane). It is a restricted area: walk in and you are warned; stay, and the army calls
 // the police.
 const army = createArmyBase(scene, renderer);
+// Medical Unit 9, in the south-west corner of the base. The sergeant at the counter wants a number (it is in the small
+// print of one of his own posters). Say it to him (T) and he lets you through the gate and down the stairs; say a
+// wrong one and he hits the alarm.
+const lab = createLab(scene, 212, -350);
+let labOpen = false, labAsked = false;
+// The lock on the cell downstairs. E opens it. That is a mistake.
+const atCellLock = () => !driving && !boating && jailed <= 0 && !downed && player.group.position.y < 1.5 && !lab.loose() && Math.hypot(player.group.position.x - lab.lock.x, player.group.position.z - lab.lock.z) < 1.3;
+function openCell() {
+  sfx('click'); sfx('error');
+  toast('The lock clicks. The glass slides back. It was waiting for that.');
+  lab.release(() => { mauled = 1.9; maulTick = 0; playStrike('heavy'); knockDown(player, lab.lock); });
+}
+function labAnswer(who, text) {
+  const digits = text.replace(/\D/g, '');
+  if (digits === lab.code) {
+    if (!labOpen) { labOpen = true; lab.open(); sfx('click'); toast('The gate at the head of the stairs swings open.'); }
+    return speak(who, 'Welcome, Doc.', 4.5);
+  }
+  if (!digits) return speak(who, any(['I did not ask who you are. Identify yourself.', 'That means nothing to me. Identify yourself.', 'I am waiting.']), 4);
+  speak(who, 'That is not right. Security! Intruder in the medical unit!', 4.5);
+  sfx('megaphone');
+  policeKnow(2);
+  toast('Wrong. He hits the alarm, and the police are called.');
+}
 // Armed soldiers stand at a checkpoint half-way down the road, and at the gate. Come toward them and they shout
 // at you to stop. Carry on past the checkpoint, or get inside the wire any other way, and they open fire, and the
 // police are called. So you can get in, and fly off in a fighter if you are quick; but not without a fight.
 let armyAlert = 0, armyWarned = -99, armyShot = 0;
+// The way in without a fight: the soldiers ask for the code. Tell one of them (T) the word, and he waves you through:
+// nobody shoots, and nobody rings the police, for as long as you stay out of trouble.
+let armyPass = false;
+function armyAnswer(who, text) {
+  if (!/banana/i.test(text)) return speak(who, any(['That is not the code. Turn round.', 'Wrong. Go back the way you came.', 'Never heard of it. What is the code?']), 4);
+  if (wanted > 0) return speak(who, 'Not with the police on your tail. Get out of here.', 4);
+  armyPass = true;
+  armyAlert = 0;
+  speak(who, 'Welcome, Doc.', 4.5);
+  sfx('click');
+  toast('The soldiers stand down. You can walk into Fort Gator.');
+}
 function updateArmy(dt) {
   const here = player.group.position;
   if (Math.abs(here.x - 330) > 500 || Math.abs(here.z + 340) > 500) { armyAlert = 0; return; }
   army.update(dt);
+  lab.update(dt, here);
+  { // the sergeant looks up when somebody comes to his counter
+    const atDesk = Math.abs(here.y - lab.desk.y) < 0.8 && near(lab.desk.x, lab.desk.z, 2.6);
+    if (atDesk && !labAsked && !labOpen) { const sergeant = (npcs.cashiers || []).find((one) => one.spot?.labDesk && one.dead <= 0); if (sergeant) speak(sergeant, 'Identify yourself.', 4); }
+    labAsked = atDesk;
+  }
   const guards = (npcs.cashiers || []).filter((one) => one.spot?.rifle && one.dead <= 0);
   for (const guard of guards) if (guard.flash) guard.flash.visible = guard.flashFor > 0 && (guard.flashFor -= dt) > 0;
   if (jailed > 0 || downed || trip) { armyAlert = 0; return; }
+  if (armyPass) { if (wanted > 0) armyPass = false; else { armyAlert = 0; return; } }                  // waved through (until he gets into trouble)
   const onRoad = Math.abs(here.x - FORT.gateX) < 34 && here.z < -112 && here.z > FORT.north, inside = here.x > FORT.west && here.x < FORT.east && here.z > FORT.south && here.z < FORT.north && here.y < 40;
   const past = inside || (onRoad && here.z < army.checkpointZ - 3);
   // Coming down the road: the warning.
@@ -4605,7 +4726,7 @@ function updateArmy(dt) {
     if (gameTime - armyWarned > 20) sfx('megaphone');
     armyWarned = gameTime;
     const nearest = guards.reduce((best, one) => (Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z) < Math.hypot(best.group.position.x - here.x, best.group.position.z - here.z) ? one : best));
-    speak(nearest, any(['STOP! Army checkpoint. Turn round, or we shoot!', 'HALT! One more step and we open fire!', 'That is far enough! Go back, or we shoot!', 'STOP right there! This road is closed!']), 4);
+    speak(nearest, any(['STOP! Army checkpoint. What is the code?', 'HALT! What is the code?', 'That is far enough! What is the code?', 'STOP right there! Code, or turn round!']), 4);
   }
   // Past the checkpoint, or inside the wire: they shoot, and it is a crime.
   if (past && guards.length) {
@@ -4618,6 +4739,7 @@ function updateArmy(dt) {
     const dx = here.x - guard.group.position.x, dz = here.z - guard.group.position.z;
     if (Math.hypot(dx, dz) < 90) guard.group.rotation.y = Math.atan2(dx, dz);
   }
+  if (lab.inside(here)) return;                                                                   // (nobody shoots into the medical unit)
   if ((armyShot -= dt) > 0) return;
   const inRange = guards.filter((one) => Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z) < 75);
   if (!inRange.length) { armyShot = 0.5; return; }
@@ -5066,6 +5188,7 @@ function useKey() {
   if (ticketDesk()) return setTickets(true);
   if (barberOpen) return setBarber(false);
   if (atBarber()) return setBarber(true);
+  if (atCellLock()) return openCell();
   if (mechanicJob()) return blackMarket ? sellHotCar() : repairCar();
   if (boxOpen) return setBox(false);
   if (atBookie()) return setBox(true);
@@ -5653,10 +5776,10 @@ const npcs = createNpcs(scene, MAP_SIZE / 2, testView.has('npc') ? new THREE.Vec
    gatorBank.userData.teller, VAULT_PEOPLE.stranger, VAULT_PEOPLE.lenny, ...VAULT_PEOPLE.holders, // the bank teller, and the six people in the vault job
    { x: 500, z: 13.2, facing: Math.PI, name: 'Dr Rivera', special: true, dye: 'doctor', say: 'Press E and I will take a look at you.' }, // the doctor in Miami General Hospital
    ...airport.swimmers, ...[[990, -52, 'Brad'], [1002, -16, 'Kayla'], [984, 20, 'Marcus'], [1010, 44, 'Jess']].map(([x, z, name], i) => ({ x, z, facing: 0, name, woman: i % 2 === 1, swimmer: true })), // people swimming, off Jamaica and off Miami beach
-   cuba.barman, ...cuba.people,                                    // the barman on the plaza in Cuba
+   cuba.barman, ...cuba.people, ...bahamas.people,                                    // the barman on the plaza in Cuba
    ...airport.builders,                            // the two builders in Kingston
    airport.police.officer, ...airport.police.prisoners, // Kingston's desk sergeant and the four prisoners in its cells
-   ...army.soldiers,                               // the soldiers at Fort Gator
+   ...army.soldiers, lab.keeper,                               // the soldiers at Fort Gator
    clothesShop.keeper,                             // Coco, behind the counter at Threads
    burgerBar.keeper, ...burgerBar.diners,          // Marco at the counter in Snappy's, and two people eating
    prison.cook, prison.guard, ...INMATES,          // the prison's cook, a guard and seven inmates
@@ -5802,12 +5925,20 @@ if (lizardInReach) { killIguana(lizardInReach); playStrike('punch'); }
         const knockedOut = hitNpc(target, at, ringBlow(target, (knifeOut ? 75 : blow.damage * FIST) * (blocked ? 0.25 : 1) * (1 + 0.15 * stats.strength) * (ill.arm ? 0.4 : 1)), punchHand === 'hook' ? 'side' : 'back'); // Strength: harder punches (and stabs)
         if (!knockedOut && !blocked) reactNpc(target, at, punchHand === 'hook' ? 'side' : 'head', punchHand === 'left' ? 0.7 : 1.1);
         if (knifeOut) { // a stab draws blood
+          stabMark(target, at);
           const wound = target.group.position;
           emitBloodMist(gun, mistSpot.set(wound.x, wound.y + 1.2, wound.z));
           stainGround(wound.x + (Math.random() - 0.5) * 0.5, wound.y, wound.z + (Math.random() - 0.5) * 0.5, 0.14 + Math.random() * 0.14);
         }
         playStrike(blocked ? 'block' : knifeOut ? 'punch' : blow.sound);
         if (!blocked) bloody(target);
+        if (!blocked && !knifeOut && punchHand !== 'left' && (knockedOut || Math.random() < 0.28) && (target.teethOut = (target.teethOut || 0) + 1) <= 3) spitTeeth(target, at); // a heavy one loosens teeth
+        if (knockedOut && !testView.has('sim')) { // the one that puts them down: everything stops for it, and then the body hits the ground
+          hitStop = 0.16;
+          cam.yaw += (Math.random() < 0.5 ? -1 : 1) * 0.03;
+          playStrike('heavy');
+          setTimeout(() => sfx('land'), 430);
+        }
         if (knockedOut && !inRing(target)) dropCash(target.group.position, target.gang ? [10, 20, 50][Math.floor(Math.random() * 3)] : undefined);
         if (!isBad(target) && !inRing(target)) commitCrime(); // (a bout in the ring is legal)
         if (testView.has('npc')) console.log(knockedOut ? 'TEST punch knocked out' : 'TEST punch landed on npc');
@@ -5881,22 +6012,26 @@ if (lizardInReach) { killIguana(lizardInReach); playStrike('punch'); }
       const along = toStaff.set(one.group.position.x, one.group.position.y + 1.1, one.group.position.z).sub(camera.position).dot(aimDir);
       return along > 0 && along < reach + 0.6 && toStaff.addScaledVector(aimDir, -along).length() < 0.55;
     }) : null;
-    if (staff) { strangle(staff, player.group.position); hitFlash = 0.15; commitCrime(); }
+    if (staff) { strangle(staff, player.group.position); hitFlash = 0.15; commitCrime(1, true); if (staff.spot?.rifle) { const mate = (npcs.cashiers || []).find((one) => one !== staff && one.spot?.rifle && one.dead <= 0 && Math.hypot(one.group.position.x - staff.group.position.x, one.group.position.z - staff.group.position.z) < 80); if (mate) speak(mate, any(['Man down! Man down!', 'Sniper! Get to cover!', 'We are taking fire!']), 3); } }
     const dogStruck = findDogHit(dogs, camera.position, aimDir, Math.min(reach, gun.range));
     if (dogStruck && (!struck || dogStruck.distance < struck.distance)) { // a dog was in the way
       hurtDog(dogStruck.dog, gun.damage);
       hitFlash = 0.15;
-      if (!dogStruck.dog.breed.hostile) commitCrime(); // shooting somebody's pet is a crime; a guard dog is self-defence
+      if (!dogStruck.dog.breed.hostile) commitCrime(1, true); // shooting somebody's pet is a crime; a guard dog is self-defence
     } else if (lizard && lizard.distance <= gun.range) {
       killIguana(lizard.iguana);
       hitFlash = 0.15;
     } else if (struck && struck.distance <= gun.range) {
-      let killed = hitNpc(struck.npc, player.group.position, gun.damage);
+      const high = struck.height ?? 1.2, part = high > 1.48 ? 'head' : high < 0.82 ? 'leg' : Math.random() < 0.35 ? 'arm' : 'body'; // where it went in
+      let killed = hitNpc(struck.npc, player.group.position, gun.damage * (part === 'head' ? 2.5 : part === 'leg' || part === 'arm' ? 0.8 : 1));
+      { const spot = struck.npc.group.position; emitBloodMist(gun, mistSpot.set(spot.x, spot.y + high, spot.z)); stainGround(spot.x + (Math.random() - 0.5) * 0.6, spot.y, spot.z + (Math.random() - 0.5) * 0.6, 0.1 + Math.random() * 0.15); }
+      if (!killed) woundNpc(struck.npc, part, player.group.position);
+      if (!bleeders.includes(struck.npc)) { struck.npc.blowAt = gameTime; bleeders.push(struck.npc); }
       // ?npc=kill makes the first hit count twice, to check the fall without waiting for a second shot.
       if (testView.get('npc') === 'kill') killed = hitNpc(struck.npc, player.group.position) || killed;
       hitFlash = 0.15;
       if (killed) dropCash(struck.npc.group.position, struck.npc.gang ? [10, 20, 50][Math.floor(Math.random() * 3)] : undefined);
-      if (!isBad(struck.npc)) (struck.npc.officer ? policeKnow : commitCrime)(killed ? (struck.npc.officer ? 3 : 2) : 1); // the police don't mind what happens to gang members, muggers or anybody attacking him
+      if (!isBad(struck.npc)) (struck.npc.officer ? policeKnow : commitCrime)(killed ? (struck.npc.officer ? 3 : 2) : 1, true); // the police don't mind what happens to gang members, muggers or anybody attacking him
       if (testView.has('npc')) console.log(killed ? 'TEST npc killed' : 'TEST npc hit');
     }
   }
@@ -6198,6 +6333,7 @@ if (lizardInReach) { killIguana(lizardInReach); playStrike('punch'); }
   updateSmuggle();
   notePlace(dt);
   updateWitness(dt);
+  updateGore(dt);
   updateRental();
   updateArmy(dt);
   updatePlaces(scene, player.group.position); // (the mainland, Jamaica and Cuba are each put away while he is far from them)
@@ -6337,6 +6473,16 @@ renderer.setAnimationLoop(() => {
   if (hitStop > 0 && repeats === 1) hitStop -= dt;                 // a blow has just landed: the world holds its breath for a few hundredths of a second
   else for (let i = 0; i < repeats; i++) step(repeats > 1 ? 0.05 : dt);
   underwaterLook(dt);
+  if (testView.has('closeup')) { // ?closeup=N: the camera right in the face of the Nth nearest passer-by, to check faces
+    const pick = npcs.filter((one) => !one.away && one.stream && one.cb && one.state !== 'dead' && (!testView.get('kind') || one.kind === testView.get('kind'))).sort((p, q) => p.group.position.distanceTo(player.group.position) - q.group.position.distanceTo(player.group.position))[Number(testView.get('closeup')) || 0];
+    if (pick) {
+      const at = pick.cb.head.getWorldPosition(new THREE.Vector3()), turn = pick.group.rotation.y + (Number(testView.get('turn')) || 0.3), far = Number(testView.get('far')) || 0.42;
+      at.y += 0.07;
+      camera.position.set(at.x + Math.sin(turn) * far, at.y + 0.02, at.z + Math.cos(turn) * far);
+      camera.lookAt(at);
+      if (!pick.shown) { pick.shown = true; console.log('TEST closeup ' + pick.kind + ' ' + pick.name + ' eyes ' + (pick.face ? pick.face.eyes.map((eye) => eye.bone.position.toArray().map((n) => n.toFixed(4)).join(',')).join(' | ') : 'none')); }
+    }
+  }
   composer.render();
   if (!loadedUp && player.bones && !testView.has('loading')) { loadedUp = true; const veil = document.getElementById('loading'); if (veil) { veil.classList.add('done'); setTimeout(() => veil.remove(), 1200); } } // the first real picture is up: away with the loading screen
 });

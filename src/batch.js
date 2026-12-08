@@ -117,8 +117,9 @@ export function watchBatches(scene, here) {
 // taken out of the picture: not drawn, not lit, not even looked at. It is put back, exactly as it was, well before he
 // could see it again. (People, cars, the sea, the sky and anything that follows him about are left alone.)
 const PLACES = [
-  { name: 'mainland', holds: (box) => box.max.x < 1250, near: (p, awake) => p.x < (awake ? 2250 : 2150), generous: false },
-  { name: 'jamaica', holds: (box) => box.min.x > 2450 && box.min.z > -400, near: (p, awake) => p.x > (awake ? 1400 : 1500), generous: true },
+  { name: 'mainland', holds: (box) => box.max.x < 1250, near: (p, awake) => p.x < (awake ? 2250 : 2150) && Math.hypot(p.x - 2090, p.z - 840) > (awake ? 330 : 390), generous: false },
+  { name: 'jamaica', holds: (box) => box.min.x > 2450 && box.min.z > -400, near: (p, awake) => p.x > (awake ? 1400 : 1500) && Math.hypot(p.x - 2090, p.z - 840) > (awake ? 330 : 390), generous: true },
+  { name: 'bahamas', holds: (box) => box.min.x > 1700 && box.max.x < 2400 && box.min.z > 500, near: (p, awake) => Math.hypot(p.x - 2090, p.z - 840) < (awake ? 1500 : 1400), generous: true },
   { name: 'cuba', holds: (box) => box.min.x > 2300 && box.max.z < -500, near: (p, awake) => Math.hypot(p.x - 2680, p.z + 930) < (awake ? 1400 : 1300), generous: true },
 ];
 let places = null;

@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { turnBoneBy } from './player.js';
-import { pushOut, floorAt, addObstacle, waterDepthAt, wind } from './world.js';
+import { pushOut, floorAt, addObstacle, waterDepthAt, wind, rayToObstacle } from './world.js';
 import { GANGS, POSTS } from './gangs.js';
 import { sfx } from './sound.js';
 import { FIGHTERS } from './boxing.js';
@@ -186,6 +186,72 @@ function regionMask(part, w, h, flip) {
   regionMasks.set(key, regions);
   return regions;
 }
+// Where on the head each bit of the picture is. For every point of the head (and the eyeballs) this works out where
+// it sits, measured from the middle of the head bone (x across, y up, z out through the face); and from that, for every
+// pixel of the picture that is on the head, the same. With that, a cheek can be told from a chin, and a brow from a lip.
+const headPoints = new Map(), headMaps = new Map(), headAt = new THREE.Vector3();
+function headVerts(part) {
+  const g = part.geometry, key = g.uuid;
+  if (headPoints.has(key)) return headPoints.get(key);
+  const bones = part.skeleton?.bones || [], head = bones.findIndex((bone) => bone.name === 'Head'), eye = bones.find((bone) => bone.name === 'LeftEye');
+  let out = null;
+  if (head >= 0 && eye && eye.parent === bones[head] && g.attributes.skinIndex) {
+    const toHead = new THREE.Matrix4().multiplyMatrices(part.skeleton.boneInverses[head], part.bindMatrix);
+    const position = g.attributes.position, skinIndex = g.attributes.skinIndex, skinWeight = g.attributes.skinWeight, count = position.count;
+    const local = new Float32Array(count * 3), is = new Uint8Array(count); // is: 0 not the head, 1 the head, 2 an eyeball
+    const ex = Math.abs(eye.position.x), ey = eye.position.y, ez = eye.position.z;
+    let browZ = -9, mouthZ = -9, eyeFront = -9, lipZ = -9;
+    for (let v = 0; v < count; v++) {
+      let best = 0, most = -1;
+      for (let k = 0; k < 4; k++) { const weight = skinWeight.getComponent(v, k); if (weight > most) { most = weight; best = skinIndex.getComponent(v, k); } }
+      const name = bones[best]?.name || '';
+      is[v] = /Eye/.test(name) ? 2 : /^Head/.test(name) ? 1 : 0;
+      if (!is[v]) continue;
+      headAt.fromBufferAttribute(position, v).applyMatrix4(toHead);
+      local[v * 3] = headAt.x; local[v * 3 + 1] = headAt.y; local[v * 3 + 2] = headAt.z;
+      const u = Math.abs(headAt.x), dy = headAt.y - ey;
+      if (is[v] === 2) eyeFront = Math.max(eyeFront, headAt.z);
+      else if (Math.abs(u - ex) < 0.014 && dy > 0.01 && dy < 0.022) browZ = Math.max(browZ, headAt.z);
+      else if (u < 0.012 && dy > -0.072 && dy < -0.06) mouthZ = Math.max(mouthZ, headAt.z);
+      else if (u > 0.008 && u < 0.02 && dy > -0.058 && dy < -0.048) lipZ = Math.max(lipZ, headAt.z);
+    }
+    out = { local, is, ex, ey, ez, browZ: browZ > -9 ? browZ : ez + 0.02, mouthZ: mouthZ > -9 ? mouthZ : ez + 0.0125, eyeFront: eyeFront > -9 ? eyeFront : ez + 0.012, lipZ: lipZ > -9 ? lipZ : ez + 0.024 };
+  }
+  headPoints.set(key, out);
+  return out;
+}
+function headMap(part, w, h, flip) {
+  const key = part.geometry.uuid + ':' + w;
+  if (headMaps.has(key)) return headMaps.get(key);
+  const verts = headVerts(part);
+  let out = null;
+  if (verts) {
+    const g = part.geometry, uv = g.attributes.uv, index = g.index, { local, is } = verts;
+    const pos = new Float32Array(w * h * 3).fill(NaN), eye = new Uint8Array(w * h);
+    const count = index ? index.count : uv.count;
+    for (let n = 0; n < count; n += 3) {
+      const a = index ? index.getX(n) : n, b = index ? index.getX(n + 1) : n + 1, c = index ? index.getX(n + 2) : n + 2;
+      if (!is[a] || !is[b] || !is[c]) continue;
+      const ax = uv.getX(a) * w, ay = (flip ? 1 - uv.getY(a) : uv.getY(a)) * h, bx = uv.getX(b) * w, by = (flip ? 1 - uv.getY(b) : uv.getY(b)) * h, cx = uv.getX(c) * w, cy = (flip ? 1 - uv.getY(c) : uv.getY(c)) * h;
+      const area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+      if (Math.abs(area) < 1e-9) continue;
+      const eyeball = is[a] === 2 && is[b] === 2 && is[c] === 2;
+      const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx)) - 1), x1 = Math.min(w - 1, Math.ceil(Math.max(ax, bx, cx)) + 1), y0 = Math.max(0, Math.floor(Math.min(ay, by, cy)) - 1), y1 = Math.min(h - 1, Math.ceil(Math.max(ay, by, cy)) + 1);
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const px = x + 0.5, py = y + 0.5;
+        const wb = ((px - ax) * (cy - ay) - (cx - ax) * (py - ay)) / area, wc = ((bx - ax) * (py - ay) - (px - ax) * (by - ay)) / area, wa = 1 - wb - wc;
+        if (wa < -0.12 || wb < -0.12 || wc < -0.12) continue; // (a little over the edge, so that no seam is left out)
+        const inside = wa >= 0 && wb >= 0 && wc >= 0, i = y * w + x;
+        if (!inside && pos[i * 3] === pos[i * 3]) continue;   // (somebody else's pixel already)
+        for (let k = 0; k < 3; k++) pos[i * 3 + k] = wa * local[a * 3 + k] + wb * local[b * 3 + k] + wc * local[c * 3 + k];
+        eye[i] = eyeball ? 1 : 0;
+      }
+    }
+    out = { pos, eye, ...verts };
+  }
+  headMaps.set(key, out);
+  return out;
+}
 // Somebody's own outfit: the top, the legs and the shoes each dyed their own colour (keeping the folds and shading
 // of the cloth), the hair its own colour, and the skin its own tone.
 const dressed = new Map();
@@ -201,8 +267,17 @@ function dress(part, person) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(image, 0, 0, w, h);
   const pixels = ctx.getImageData(0, 0, w, h), d = pixels.data;
-  // What each pixel is: 0 leave alone, 1 shoes, 2 legs' cloth, 3 hair, 4 the top's cloth, 5 skin.
+  // What each pixel is: 0 leave alone, 1 shoes, 2 legs' cloth, 3 hair, 4 the top's cloth, 5 skin, 6 a painted eyebrow
+  // (painted over with skin: they have real ones now, that move), 7 an eyeball.
   const what = new Uint8Array(w * h), sum = [0, 0, 0, 0, 0], many = [0, 0, 0, 0, 0];
+  const face = headMap(part, w, h, material.map.flipY), P = face?.pos, ex = face?.ex, ey = face?.ey, ez = face?.ez;
+  const bare = [0, 0, 0, 0]; // the skin of the face as it is in the picture, added up
+  if (P) for (let i = 0; i < what.length; i++) {
+    if (regions[i] !== 3 || P[i * 3] !== P[i * 3] || P[i * 3 + 2] - ez < -0.035) continue;
+    const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], high = Math.max(r, g, b), low = Math.min(r, g, b);
+    if (r > g && g >= b && high >= 70 && high - low >= 18) { bare[0] += r; bare[1] += g; bare[2] += b; bare[3]++; }
+  }
+  const bareLum = bare[3] ? (0.299 * bare[0] + 0.587 * bare[1] + 0.114 * bare[2]) / bare[3] / 255 : 0.6;
   for (let i = 0; i < what.length; i++) {
     const region = regions[i];
     if (!region) continue;
@@ -210,6 +285,12 @@ function dress(part, person) {
     const warm = r > g && g >= b && high >= 70 && high - low >= 18;
     let kind = region;
     if (region === 3) kind = lum < 0.3 || (!warm && lum < 0.5) ? 3 : warm ? 5 : 0;      // on the head: hair and eyebrows, skin, or (teeth, eyes) left alone
+    if (region === 3 && P && P[i * 3] === P[i * 3]) {
+      const u = Math.abs(P[i * 3]), dy = P[i * 3 + 1] - ey, front = P[i * 3 + 2] - ez > -0.035;
+      if (face.eye[i]) kind = 7;                                                           // an eyeball
+      else if (front && dy > 0.0085 && dy < 0.04 && u < ex + 0.036 && (kind === 3 || lum < bareLum * 0.88)) kind = 6; // a painted eyebrow
+      else if (front && dy <= 0.0085 && u < 0.07 && kind === 3) kind = 0;                   // eyelashes, nostrils, the line of the mouth: dark, but not hair
+    }
     else if (region !== 1 && warm && lum >= 0.3) kind = 5;                              // bare arms, hands, neck, legs
     what[i] = kind;
     if (kind && kind < 5) { sum[kind] += lum; many[kind]++; }
@@ -218,14 +299,50 @@ function dress(part, person) {
   // Skin is not one flat colour. It is ruddier in some places and sallower in others, a touch warmer where the blood
   // is near the surface, and it carries the odd freckle and mole.
   const faceTone = [0, 0, 0, 0]; // the colour of the skin of the face, added up
+  // Who this is, as far as their face goes: grey or white hair means lines; some of the men have not shaved; some have a mole.
+  const hairHsl = tones[3] ? tones[3].getHSL({}) : { s: 1, l: 0 }, old = hairHsl.s < 0.2 && hairHsl.l > 0.5, man = person.kind === 'man';
+  const stubbly = man && person.look % 3 === 0, mole = (person.look * 7 + (man ? 3 : 0)) % 11, moleX = (mole % 2 ? 1 : -1) * (0.03 + (mole % 5) * 0.005), moleY = -0.03 - (mole % 4) * 0.011;
+  const beard = tones[3] ? [tones[3].r * 90 + 30, tones[3].g * 90 + 30, tones[3].b * 90 + 30] : [50, 45, 42];
+  const hump = (du, dv, wide, tall) => Math.exp(-(du * du) / (wide * wide) - (dv * dv) / (tall * tall));
+  const line = (off, thick) => Math.max(0, 1 - Math.abs(off) / thick);
+  const toSegment = (u, v, ax, ay, bx, by) => { const t = Math.max(0, Math.min(1, ((u - ax) * (bx - ax) + (v - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2))); return Math.hypot(u - ax - t * (bx - ax), v - ay - t * (by - ay)); };
   const mottle = (x, y) => Math.sin(x * 0.045 + Math.sin(y * 0.031) * 2.1) * Math.cos(y * 0.052 + Math.sin(x * 0.027) * 1.7);
   for (let i = 0; i < what.length; i++) {
     const kind = what[i];
     if (!kind) continue;
-    if (kind === 5) {
+    if (kind === 7) continue;                                                             // (eyes are left as they are)
+    if (kind === 5 || kind === 6) {
       const x = i % w, y = (i / w) | 0, patch = mottle(x, y), fine = ((x * 73856093) ^ (y * 19349663)) & 1023;
       let r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2];
+      if (kind === 6 && bare[3]) { r = bare[0] / bare[3] * 0.9; g = bare[1] / bare[3] * 0.88; b = bare[2] / bare[3] * 0.87; } // where an eyebrow was painted: skin
       if (skin) { r *= skin[0]; g *= skin[1]; b *= skin[2]; }
+      if (P && regions[i] === 3 && P[i * 3] === P[i * 3]) {
+        // The face. Blood shows through at the cheeks, the nose, the ears and the chin; the skin under the eyes is
+        // thin and darker; the lips have a colour of their own. And then whatever the years have done.
+        const u = Math.abs(P[i * 3]), dy = P[i * 3 + 1] - ey, dz = P[i * 3 + 2] - ez, front = Math.min(1, Math.max(0, (dz + 0.05) / 0.03));
+        const ear = u > 0.074 && dz > -0.12 && dz < -0.045 && dy > -0.045 && dy < 0.03 ? 0.8 : 0;
+        const red = (0.95 * hump(u - ex - 0.014, dy + 0.045, 0.024, 0.022) + 0.75 * hump(u, dy + 0.036, 0.016, 0.016) + 0.35 * hump(u, dy + 0.105, 0.022, 0.016)) * front + ear;
+        const lip = Math.exp(-(((u / 0.027) ** 2 + ((dy + 0.066) / 0.0085) ** 2) ** 1.5)) * front;
+        let shade = (old ? 0.95 : 0.5) * hump(u - ex, dy + 0.0165, 0.016, 0.0065) * front;                          // under the eyes
+        shade += (old ? 0.75 : 0.22) * line(toSegment(u, dy, 0.021, -0.037, 0.034, -0.073), 0.0016) * front;         // the fold from nose to mouth
+        if (old) {
+          if (u < 0.05 && dz > -0.03) for (const up of [0.036, 0.046, 0.056]) shade += 0.6 * line(dy - up - 0.002 * Math.cos(u * 70), 0.0013); // the forehead
+          const out = u - ex - 0.017;
+          if (out > 0 && out < 0.016) for (const fan of [-0.55, 0, 0.55]) shade += 0.55 * line(dy - fan * out, 0.0011) * front;                // the corners of the eyes
+          shade += 0.4 * line(dy + 0.022 + 0.3 * Math.abs(u - ex), 0.0012) * (Math.abs(u - ex) < 0.014 ? 1 : 0) * front;                       // bags
+          if (fine > 1016) shade += 0.5;                                                                                                        // the odd spot
+        }
+        if (mole < 6) shade += 1.6 * hump(P[i * 3] - moleX, dy - moleY, 0.0024, 0.0024) * front;                     // a mole
+        r *= 1 + 0.1 * red; g *= 1 - 0.07 * red; b *= 1 - 0.09 * red;
+        r *= 1 + 0.05 * lip; g *= 1 - (man ? 0.17 : 0.1) * lip; b *= 1 - (man ? 0.14 : 0.08) * lip;
+        const dim = Math.min(0.62, 0.3 * shade);
+        r *= 1 - dim * 0.9; g *= 1 - dim; b *= 1 - dim * 0.95;
+        if (stubbly && lip < 0.25) { // not shaved today: the jaw, the chin, the upper lip
+          const jaw = Math.min(1, Math.max(0, (-0.044 - dy) / 0.012)) * Math.min(1, Math.max(0, (dy + 0.15) / 0.02)) * Math.min(1, Math.max(0, (dz + 0.085) / 0.03)) * Math.min(1, Math.max(0, (0.085 - u) / 0.02));
+          const grow = jaw * ((fine & 7) < 3 ? 0.34 : 0.15);
+          r += (beard[0] - r) * grow; g += (beard[1] - g) * grow; b += (beard[2] - b) * grow;
+        }
+      }
       r *= 1.02 + patch * 0.05; g *= 1 + patch * 0.015; b *= 1 - patch * 0.03;          // ruddy here, sallow there
       if (fine < 3) { r *= 0.72; g *= 0.62; b *= 0.55; }                                  // a freckle
       else { const grain = 0.985 + (fine & 31) / 31 * 0.03; r *= grain; g *= grain; b *= grain; } // pores: never perfectly smooth
@@ -245,11 +362,12 @@ function dress(part, person) {
   const copy = material.clone();
   copy.map = map;
   if (faceTone[3]) copy.userData.skin = [faceTone[0] / faceTone[3] / 255, faceTone[1] / faceTone[3] / 255, faceTone[2] / faceTone[3] / 255];
+  if (P) copy.userData.brows = true; // (the painted eyebrows are gone: this face wants real ones)
   if (!material.roughnessMap) { // skin has a soft sheen to it, hair and leather shine, and cloth is dull
     const sheen = document.createElement('canvas'), sw = w >> 1, sh = h >> 1;
     sheen.width = sw; sheen.height = sh;
-    const ink = sheen.getContext('2d'), shine = ink.createImageData(sw, sh), s = shine.data, GLOSS = [215, 120, 235, 125, 235, 118]; // by what it is: nothing, shoes, legs, hair, top, skin
-    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) { const n = (y * sw + x) * 4, kind = what[(y * 2) * w + x * 2]; s[n] = 255; s[n + 1] = GLOSS[kind] + (kind === 5 ? ((x * 31 + y * 17) & 15) - 8 : 0); s[n + 2] = 0; s[n + 3] = 255; }
+    const ink = sheen.getContext('2d'), shine = ink.createImageData(sw, sh), s = shine.data, GLOSS = [215, 120, 235, 125, 235, 118, 118, 22]; // by what it is: nothing, shoes, legs, hair, top, skin, (skin where a brow was), an eyeball: wet
+    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) { const n = (y * sw + x) * 4, kind = what[(y * 2) * w + x * 2]; s[n] = 255; s[n + 1] = GLOSS[kind] + (kind === 5 || kind === 6 ? ((x * 31 + y * 17) & 15) - 8 : 0); s[n + 2] = 0; s[n + 3] = 255; }
     ink.putImageData(shine, 0, 0);
     const rough = new THREE.CanvasTexture(sheen);
     Object.assign(rough, { flipY: material.map.flipY, wrapS: material.map.wrapS, wrapT: material.map.wrapT, colorSpace: THREE.NoColorSpace });
@@ -285,7 +403,12 @@ function addFace(model, person) {
     for (const side of [-1, 1]) { wear(new THREE.TorusGeometry(0.024, 0.004, 6, 16), wire, side * 0.034, 0.088, 0.112); wear(new THREE.BoxGeometry(0.006, 0.006, 0.11), wire, side * 0.064, 0.09, 0.06); }
     wear(new THREE.BoxGeometry(0.02, 0.005, 0.005), wire, 0, 0.092, 0.112);
   }
-  if (person.kind === 'man' && i % 3 === 0) wear(new THREE.BoxGeometry(0.062, 0.014, 0.02), flat(hairTone, 0.9), 0, 0.034, 0.108);  // a moustache
+  if (person.kind === 'man' && i % 3 === 0) { // a moustache: two halves that follow the lip round, not a block stuck on the front
+    let skinned = null;
+    model.traverse((part) => { if (part.isSkinnedMesh && part.skeleton?.bones.some((bone) => bone.name === 'Head')) skinned = part; });
+    const at = skinned ? headVerts(skinned) : null, paint = flat(new THREE.Color(hairTone).multiplyScalar(0.85), 0.9);
+    for (const side of [-1, 1]) { const half = wear(new THREE.SphereGeometry(1, 12, 8), paint, side * 0.0135, (at ? at.ey - 0.0535 : 0.034), (at ? at.lipZ - 0.0012 : 0.108)); half.scale.set(0.0155, 0.0042, 0.0036); half.rotation.set(0, side * 0.42, -side * 0.16); }
+  }
   if (person.kind === 'woman' && i % 4 === 0) for (const side of [-1, 1]) wear(new THREE.TorusGeometry(0.018, 0.004, 6, 12), flat(0xe6b83a, 0.3, { metalness: 0.8 }), side * 0.082, 0.04, 0.012); // gold hoops
   const cloth = [0xd9281e, 0x2a5fb0, 0xf4f2ea, 0x16181c, 0x3fa85a, 0xffd21a][i % 6];
   if (i % 9 === 4) {        // a baseball cap
@@ -357,6 +480,7 @@ async function loadKind(loader, kind) {
 
 // Put an NPC somewhere new near `around`, alive and standing.
 function place(npc, around) {
+  clearGore(npc);
   const angle = Math.random() * Math.PI * 2, distance = 12 + Math.random() * 35;
   const limit = npc.halfMap - 2;
   npc.group.position.set(
@@ -372,7 +496,7 @@ function place(npc, around) {
     for (const { bone, from } of npc.deathPose) bone.quaternion.copy(from);
     npc.deathPose = null;
   }
-  Object.assign(npc, { health: HEALTH, state: 'idle', timer: 1 + Math.random() * 4, fall: 0 });
+  Object.assign(npc, { health: HEALTH, state: 'idle', timer: 1 + Math.random() * 4, fall: 0, notice: null, grudge: null, hold: null, calling: 0, tired: 0, look: null, reel: null, hungUp: false, bolt: 0 });
 }
 
 // Choose somewhere to stroll to, `near`..`far` metres away.
@@ -583,7 +707,7 @@ export function createNpcs(scene, halfMap, testSpot, testKind, cashierSpots, off
       if (person.stream) { // their shape: a belly, and a head that stays head-sized however broad they are
         const girth = person.build || 1, belly = person.belly || 1, part = (name) => model.getObjectByName(name);
         shapeBody(model, 1, 1, belly, girth);
-        model.userData.face = makeFaceLife(model);
+        model.userData.face = makeFaceLife(model, undefined, LOOKS[person.kind]?.[person.look]?.hair);
       }
 
       const tilt = new THREE.Group();   // tips over when they fall
@@ -855,9 +979,244 @@ function poseBlock(npc, dt) {
 export function reactNpc(npc, fromPosition, where = 'head', power = 1) {
   if (!npc.cb || npc.state === 'dead') return;
   const position = npc.group.position, dx = position.x - fromPosition.x, dz = position.z - fromPosition.z, far = Math.hypot(dx, dz) || 1;
-  npc.react = { t: 0, where, power: Math.min(1.3, power), turn: Math.random() < 0.5 ? -1 : 1 };
-  npc.stun = 0.3 * power;
-  if (!npc.still || npc.fighter !== undefined) npc.shove = { x: dx / far * 3.4 * power, z: dz / far * 3.4 * power };
+  const weak = weakness(npc), turn = Math.random() < 0.5 ? -1 : 1, long = 0.9 + weak * 1.4 + Math.random() * 0.5;
+  npc.react = { t: 0, where, power: Math.min(1.5, power * (1 + 0.45 * weak)), turn };
+  npc.stun = 0.3 * power * (1 + 1.3 * weak);                               // the more they have taken, the longer each one stops them
+  if (!npc.still || npc.fighter !== undefined) npc.shove = { x: dx / far * 3.4 * power * (1 + 0.6 * weak), z: dz / far * 3.4 * power * (1 + 0.6 * weak) };
+  if (npc.fighter === undefined && (where !== 'head' || power >= 0.9 || weak > 0.4)) npc.hold = { where: where === 'body' ? 'body' : 'head', time: long, long, hand: turn };
+  npc.tired = Math.min(1, (npc.tired || 0) + 0.05);
+}
+// --- What people notice -----------------------------------------------------------------------------------------
+// Nobody sees through a wall, or out of the back of their head. Somebody sees a thing if it is near enough, more or
+// less in front of them (people take in a little over half of what is round them), and nothing solid is in between.
+let clock = 0; // seconds the people have been going: for remembering how long ago something was
+const eyeAt = new THREE.Vector3(), gaze = new THREE.Vector3();
+const ordinary = (npc) => !npc.away && npc.state !== 'dead' && !npc.gang && !npc.duo && !npc.officer && npc.fighter === undefined;
+const weakness = (npc) => Math.min(1, Math.max(0, 1 - npc.health / (npc.maxHealth ?? HEALTH))); // 0 fresh .. 1 about to drop
+const vigour = (npc) => (npc.fighter !== undefined ? 1 : (1 - 0.28 * (npc.tired || 0) - 0.4 * Math.max(0, weakness(npc) - 0.3)) * (npc.hurtLeg > 0 ? 0.5 : 1)); // how fast they can still move
+function clearTo(npc, x, y, z) {
+  const p = npc.group.position;
+  eyeAt.set(p.x, p.y + 1.6, p.z);
+  gaze.set(x - p.x, y + 1.5 - eyeAt.y, z - p.z);
+  const far = gaze.length();
+  if (far < 1) return true;
+  gaze.divideScalar(far);
+  return rayToObstacle(eyeAt, gaze, far) >= far - 0.4;
+}
+export function canSee(npc, x, y, z, range = 30) {
+  const p = npc.group.position, dx = x - p.x, dz = z - p.z, far = Math.hypot(dx, dz);
+  if (far > range || Math.abs(y - p.y) > 3) return false;
+  const facing = npc.group.rotation.y + (npc.lookYaw || 0);                // (which way their head is turned counts too)
+  if (far > 1.5 && (Math.sin(facing) * dx + Math.cos(facing) * dz) / far < -0.2) return false; // behind them
+  return clearTo(npc, x, y, z);
+}
+// Something has happened at this spot (he has hit somebody, shot somebody, taken a car). Those who saw it, and those
+// near enough to hear it, stop and look; what each does next is up to them (see the "noticed" part of the update).
+// Gives back the ones who actually know what happened: they are the ones who could ring the police.
+export function alarmNpcs(npcs, x, y, z, level = 1, loud = false) {
+  const saw = [];
+  for (const npc of npcs) {
+    if (!ordinary(npc) || npcs.grip?.victim === npc || npc.state === 'chase' || npc.state === 'strike' || npc.state === 'mug' || npc.stabber) continue;
+    const p = npc.group.position, far = Math.hypot(p.x - x, p.z - z);
+    if (far > 30 || Math.abs(p.y - y) > 3) continue;
+    const seen = canSee(npc, x, y, z, 30), heard = !seen && (loud || (far < 9 && clearTo(npc, x, y, z)));
+    if (!seen && !heard) continue;
+    if (seen || loud) {
+      saw.push(npc);
+      if ((level >= 2 || far < 8) && !npc.grudge) npc.grudge = { kind: 'saw', until: clock + 240, left: false }; // they will know him again
+    }
+    if (npc.face) npc.face.blinkIn = Math.min(npc.face.blinkIn, 0.05 + Math.random() * 0.25);                   // (a start)
+    if (npc.state !== 'idle' && npc.state !== 'walk') continue;
+    if (npc.notice) { npc.notice.level = Math.max(npc.notice.level, level); continue; }
+    npc.notice = { x, z, level, loud, t: 0, wait: (seen ? 0.25 : 0.5) + Math.random() * 0.6 + far * 0.015, what: null, depth: 0, from: null };
+  }
+  return saw.sort((a, b) => Math.hypot(a.group.position.x - x, a.group.position.z - z) - Math.hypot(b.group.position.x - x, b.group.position.z - z));
+}
+// A noise (a shot, a horn, a crash): heads turn towards it, up and down the street, each in their own time.
+export function noiseAt(npcs, x, z, range = 30) {
+  for (const npc of npcs) {
+    if (npc.away || npc.state === 'dead') continue;
+    const far = Math.hypot(npc.group.position.x - x, npc.group.position.z - z);
+    if (far > range || far < 1.5) continue;
+    npc.look = { x, z, time: 1.2 + Math.random() * 1.8, wait: Math.random() * 0.35 + far * 0.004, player: false };
+    if (npc.face) npc.face.blinkIn = Math.min(npc.face.blinkIn, 0.05 + Math.random() * 0.25);
+  }
+}
+// One step away from a place, at a given speed (never into the sea, never through a wall).
+function stepAway(npc, fromX, fromZ, speed, dt) {
+  const position = npc.group.position, ax = position.x - fromX, az = position.z - fromZ, far = Math.hypot(ax, az) || 1, wasX = position.x, wasZ = position.z;
+  position.x += ax / far * speed * dt;
+  position.z += az / far * speed * dt;
+  if (npc.lane?.area && !onJamaica(position.x, position.z, 0.95)) { position.x = wasX; position.z = wasZ; }
+  pushOut(position, 0.35);
+  return Math.atan2(ax, az);
+}
+// The head goes where the attention goes: round to a noise, or to him as he walks by; and it is never held dead still.
+function poseLook(npc, dt, playerPosition) {
+  const look = npc.look, p = npc.group.position, cb = npc.cb;
+  let want = 0;
+  if (look) {
+    if (look.wait > 0) look.wait -= dt;
+    else {
+      look.time -= dt;
+      let turn = Math.atan2((look.player ? playerPosition.x : look.x) - p.x, (look.player ? playerPosition.z : look.z) - p.z) - npc.group.rotation.y;
+      turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+      want = Math.abs(turn) < 2.3 ? THREE.MathUtils.clamp(turn, -1.15, 1.15) : 0;   // (right behind: no neck goes that far)
+      if (look.time <= 0) npc.look = null;
+    }
+  }
+  npc.seed ??= Math.random() * 100;
+  const now = performance.now() * 0.001, calm = npc.state === 'idle' || npc.state === 'walk';
+  const drift = calm ? Math.sin(now * 0.31 + npc.seed) * 0.05 + Math.sin(now * 0.83 + npc.seed * 2) * 0.025 : 0;
+  npc.lookYaw = (npc.lookYaw || 0) + (want - (npc.lookYaw || 0)) * Math.min(1, 6 * dt);
+  const yaw = npc.lookYaw + drift;
+  if (Math.abs(yaw) > 0.004) { if (cb.neck) turnBoneBy(cb.neck, swing.setFromAxisAngle(UP, yaw * 0.35)); turnBoneBy(cb.head, swing.setFromAxisAngle(UP, yaw * 0.65)); }
+}
+// Talking with their hands: while they speak, a forearm comes up and moves with the words (which hand, or both, is a
+// habit of theirs). And whoever is being spoken to nods along now and then.
+function poseTalk(npc, dt, talking) {
+  const cb = npc.cb, now = performance.now() * 0.001 + (npc.seed || 0), free = npc.state === 'idle' && !(npc.calling > 0) && !npc.hold && !(npc.choke > 0.01);
+  npc.gab = (npc.gab || 0) + ((talking && free ? 1 : 0) - (npc.gab || 0)) * Math.min(1, 5 * dt);
+  const side = limb.set(1, 0, 0).applyQuaternion(npc.group.quaternion).clone();
+  if (npc.chat && !talking && free) turnBoneBy(cb.head, swing.setFromAxisAngle(side, Math.max(0, Math.sin(now * 1.3)) ** 6 * 0.14));
+  const w = npc.gab;
+  if (w < 0.02) return;
+  const beat = Math.sin(now * 5.2) * 0.5 + Math.sin(now * 2.3) * 0.5, habit = (npc.seed || 0) % 3;
+  const hands = habit < 1 ? [[cb.armL, cb.foreL]] : habit < 2 ? [[cb.armR, cb.foreR]] : [[cb.armL, cb.foreL], [cb.armR, cb.foreR]];
+  for (const [upper, fore] of hands) {
+    turnBoneBy(upper, swing.setFromAxisAngle(side, (-0.22 - 0.08 * beat) * w));
+    turnBoneBy(fore, swing.setFromAxisAngle(side, (-1.05 - 0.3 * beat) * w));
+  }
+  turnBoneBy(cb.head, swing.setFromAxisAngle(side, Math.sin(now * 3.4) * 0.045 * w));
+  turnBoneBy(cb.head, swing.setFromAxisAngle(UP, Math.sin(now * 1.9) * 0.06 * w));
+}
+// Hurt, and showing it: a hand goes to where they were hit and stays there a moment; the more they have taken the
+// more they stoop; and somebody who has been at it a while heaves for breath.
+function poseHurt(npc, dt) {
+  const cb = npc.cb, side = limb.set(1, 0, 0).applyQuaternion(npc.group.quaternion).clone(), now = performance.now() * 0.001;
+  const h = npc.hold;
+  if (h) {
+    h.time -= dt;
+    const w = Math.max(0, Math.min(1, h.time / 0.35) * Math.min(1, (h.long - h.time) / 0.18));
+    if (h.time <= 0) npc.hold = null;
+    else if (npc.state === 'strike') { /* (busy hitting back) */ }
+    else if (h.where === 'leg') { // doubled right over, reaching down for it
+      turnBoneBy(cb.spine, swing.setFromAxisAngle(side, 0.72 * w));
+      turnBoneBy(cb.head, swing.setFromAxisAngle(side, 0.25 * w));
+      const [upper, fore] = h.hand < 0 ? [cb.armL, cb.foreL] : [cb.armR, cb.foreR];
+      turnBoneBy(upper, swing.setFromAxisAngle(side, -0.35 * w)); turnBoneBy(fore, swing.setFromAxisAngle(side, -0.25 * w));
+    } else if (h.where === 'arm') { // the other hand clamped over it, and the shoulder dropped
+      const [upper, fore] = h.hand < 0 ? [cb.armL, cb.foreL] : [cb.armR, cb.foreR];
+      turnBoneBy(upper, swing.setFromAxisAngle(side, -0.5 * w)); turnBoneBy(fore, swing.setFromAxisAngle(side, -1.75 * w));
+      turnBoneBy(cb.spine, swing.setFromAxisAngle(UP, -0.3 * h.hand * w)); turnBoneBy(cb.spine, swing.setFromAxisAngle(side, 0.2 * w));
+    } else if (h.where === 'body') {
+      for (const [upper, fore] of [[cb.armL, cb.foreL], [cb.armR, cb.foreR]]) { turnBoneBy(upper, swing.setFromAxisAngle(side, -0.3 * w)); turnBoneBy(fore, swing.setFromAxisAngle(side, -1.5 * w)); }
+      turnBoneBy(cb.spine, swing.setFromAxisAngle(side, 0.32 * w));
+      turnBoneBy(cb.head, swing.setFromAxisAngle(side, 0.2 * w));
+    } else {
+      const [upper, fore] = h.hand < 0 ? [cb.armL, cb.foreL] : [cb.armR, cb.foreR];
+      turnBoneBy(upper, swing.setFromAxisAngle(side, -0.95 * w));
+      turnBoneBy(fore, swing.setFromAxisAngle(side, -2.1 * w));
+      turnBoneBy(cb.head, swing.setFromAxisAngle(side, 0.22 * w));
+      turnBoneBy(cb.spine, swing.setFromAxisAngle(side, 0.1 * w));
+    }
+  }
+  if (npc.hurtLeg > 0) { // a bad leg: they lurch over it with every step
+    npc.hurtLeg -= dt;
+    if (npc.pace > 0.25) { const front = swing.setFromAxisAngle(limb.set(0, 0, 1).applyQuaternion(npc.group.quaternion), Math.max(0, Math.sin(now * 6.5)) * 0.2); turnBoneBy(cb.spine, front); }
+  }
+  const tired = npc.tired || 0, stoop = Math.max(0, weakness(npc) - 0.35) * 0.42 + tired * 0.12 + (npc.hurtLeg > 0 ? 0.1 : 0);
+  const puff = tired > 0.15 ? Math.sin(now * (3 + 2 * tired) + (npc.seed || 0)) * 0.05 * tired : 0;
+  if (stoop + Math.abs(puff) > 0.005) { turnBoneBy(cb.spine, swing.setFromAxisAngle(side, stoop + puff)); turnBoneBy(cb.head, swing.setFromAxisAngle(side, -puff - stoop * 0.3)); }
+}
+// What they say: on seeing something bad and running, on seeing it and staying, on meeting him again, on having had enough.
+const SEEN_RUN = ['Oh my God!', 'Run!', 'He is crazy! Go, go!', 'Get away from him!', 'No, no, no!', 'I am out of here!'];
+const SEEN_STAY = ['Hey! Leave them alone!', 'Did you see that?', 'What is he doing?!', 'That is not right.', 'Somebody do something!', 'Hey! HEY!', 'Unbelievable.'];
+const SEEN_NEXT = ['What? What happened?', 'What is going on?', 'Why is everybody running?', 'Huh?'];
+const BACK_SCARED = ['Not you again!', 'Stay away from me!', 'It is him! Get away!', 'Oh no. No, no.', 'Please, not again!'];
+const BACK_ANGRY = ['You again!', 'Back for more?', 'I have not forgotten you, pal.', 'Remember me? I remember you.'];
+const BACK_WARY = ['That is him. That is the one.', 'I saw what you did.', 'Keep away from me.', 'I know your face.'];
+const BEATEN = ['Okay! Okay! Enough!', 'Stop! I am done!', 'No more! Please!', 'All right, all right! You win!'];
+const lately = [];
+function pickNew(lines) { // (not something that was said a moment ago)
+  let line = pick(lines);
+  for (let n = 0; n < 6 && lately.includes(line); n++) line = pick(lines);
+  lately.push(line);
+  if (lately.length > 12) lately.shift();
+  return line;
+}
+// --- Wounds that show -------------------------------------------------------------------------------------------
+const bloodPaint = new THREE.MeshStandardMaterial({ color: 0x7a0c0c, roughness: 0.22 }), stainPaint = new THREE.MeshStandardMaterial({ color: 0x4f0707, roughness: 0.4 }), bloodBall = new THREE.SphereGeometry(1, 10, 8);
+const skinOf = (npc) => { let skinned = null; npc.model.traverse((part) => { if (part.isSkinnedMesh && part.skeleton?.bones.some((bone) => bone.name === 'Head')) skinned = part; }); return skinned; };
+// How far out the face comes at a given place on it (so that blood sits on the skin, not in front of it or inside it).
+function surfaceAt(at, x, y, radius = 0.009) {
+  let z = -9;
+  for (let v = 0; v < at.is.length; v++) if (at.is[v] === 1 && Math.abs(at.local[v * 3] - x) < radius && Math.abs(at.local[v * 3 + 1] - y) < radius) z = Math.max(z, at.local[v * 3 + 2]);
+  return z > -9 ? z : at.ez + 0.02;
+}
+// Blood on a face. It builds: a nosebleed after the second blow, then a split lip, a cut over the eye, and so on, a
+// mark more for each one they take. (It stays on them, alive or not, until they are gone from the street.)
+export function bloodyFace(npc, blows) {
+  const head = npc.cb?.head;
+  if (!head || npc.cashier) return;
+  if (!npc.gore) {
+    const skinned = skinOf(npc), at = skinned ? headVerts(skinned) : null;
+    if (!at) return;
+    npc.gore = [[0.009, -0.05, 0.005, 0.012], [-0.012, -0.068, 0.012, 0.005], [0.03, 0.02, 0.012, 0.005], [-0.045, -0.035, 0.013, 0.011], [0.006, -0.086, 0.005, 0.014], [-0.03, 0.032, 0.005, 0.016], [0.04, -0.06, 0.011, 0.008], [-0.008, -0.052, 0.005, 0.012]]
+      .map(([dx, dy, wide, tall]) => { const mark = new THREE.Mesh(bloodBall, bloodPaint); mark.position.set(dx, at.ey + dy, surfaceAt(at, dx, at.ey + dy) - 0.0008); mark.scale.set(wide, tall, 0.0028); mark.visible = false; head.add(mark); return mark; });
+  }
+  npc.gore.forEach((mark, n) => { if (n < blows - 1) mark.visible = true; });
+}
+// Where the knife went in: a dark wet stain on their clothes, front or back, wherever he was standing.
+const chests = new Map(), chestAt = new THREE.Vector3();
+export function stabMark(npc, fromPosition) {
+  const skinned = skinOf(npc), bone = npc.model.getObjectByName('Spine2') || npc.model.getObjectByName('Spine1');
+  if (!skinned || !bone || npc.cashier) return;
+  const key = skinned.geometry.uuid + bone.name;
+  if (!chests.has(key)) { // the points of the body that this bone carries, measured from the bone
+    const g = skinned.geometry, bones = skinned.skeleton.bones, index = bones.findIndex((one) => one.name === bone.name), points = [];
+    if (index >= 0) {
+      const toBone = new THREE.Matrix4().multiplyMatrices(skinned.skeleton.boneInverses[index], skinned.bindMatrix);
+      for (let v = 0; v < g.attributes.position.count; v++) {
+        let best = 0, most = -1;
+        for (let k = 0; k < 4; k++) { const weight = g.attributes.skinWeight.getComponent(v, k); if (weight > most) { most = weight; best = g.attributes.skinIndex.getComponent(v, k); } }
+        if (best !== index) continue;
+        chestAt.fromBufferAttribute(g.attributes.position, v).applyMatrix4(toBone);
+        points.push(chestAt.x, chestAt.y, chestAt.z);
+      }
+    }
+    chests.set(key, points);
+  }
+  const points = chests.get(key);
+  if (points.length < 9) return;
+  const p = npc.group.position, facing = npc.group.rotation.y, way = Math.sin(facing) * (fromPosition.x - p.x) + Math.cos(facing) * (fromPosition.z - p.z) > 0 ? 1 : -1;
+  let pick = 0, most = -9;
+  for (let tries = 0; tries < 40; tries++) { const v = ((Math.random() * points.length / 3) | 0) * 3; if (Math.abs(points[v]) < 0.11 && points[v + 2] * way > most) { most = points[v + 2] * way; pick = v; } }
+  const mark = new THREE.Mesh(bloodBall, stainPaint);
+  mark.position.set(points[pick], points[pick + 1], points[pick + 2]);
+  mark.scale.set(0.026 + Math.random() * 0.016, 0.034 + Math.random() * 0.022, 0.006);
+  bone.add(mark);
+  (npc.stains ??= []).push(mark);
+  if (npc.stains.length > 6) npc.stains.shift().removeFromParent();
+}
+function clearGore(npc) { // somebody new: no blood on them
+  if (npc.gore) for (const mark of npc.gore) mark.visible = false;
+  if (npc.stains) { for (const mark of npc.stains) mark.removeFromParent(); npc.stains = null; }
+  npc.hurtLeg = 0;
+}
+// Shot, and still on their feet. What it does depends on where it went: in the leg they double over it and limp from
+// then on; in the arm they clutch it; in the body they fold; a graze to the head snaps it back. Gang members shout
+// for help and stop shooting for a moment.
+const SHOT = { leg: ['AGH! My leg!', 'My leg! He shot my leg!', 'I cannot walk!'], arm: ['My arm! Aah!', 'He got my arm!'], body: ['I am hit!', 'Oh God, I am shot!', 'Help me! I am bleeding!'], head: ['Aaagh!', 'My head!'] };
+const GANG_SHOT = ['I am hit! I am hit!', 'Cover me!', 'He got me! Light him up!', 'Agh! Get this fool!', 'Man down! Man down!'];
+export function woundNpc(npc, part, fromPosition) {
+  if (npc.state === 'dead' || !npc.cb) return;
+  reactNpc(npc, fromPosition, part === 'head' ? 'head' : 'body', part === 'leg' ? 1.3 : part === 'arm' ? 0.8 : 1.1);
+  const long = part === 'leg' ? 2.4 : 1.9;
+  npc.hold = { where: part, time: long, long, hand: Math.random() < 0.5 ? -1 : 1 };
+  if (part === 'leg') npc.hurtLeg = 60;
+  if (npc.gang) { npc.shootTimer = Math.max(npc.shootTimer || 0, 1.7); npc.aiming = false; speak(npc, pick(GANG_SHOT), 2.6); }
+  else speak(npc, pick(SHOT[part] || SHOT.body), 2.6);
 }
 // On the phone to the police: one hand up at the ear.
 function poseCall(npc, dt) {
@@ -1005,6 +1364,7 @@ const OFFICER_HEALTH = 130, OFFICER_RESPAWN = 45; // tougher than most; a new of
 export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
   const view = npcs.view || { x: playerPosition.x, z: playerPosition.z, cx: playerPosition.x, cz: playerPosition.z, fx: 0, fz: 0 };
   npcs.quiet = (npcs.quiet || 0) - dt; // a pause between passers-by speaking
+  clock += dt;
   view.stormy = !!npcs.stormy;          // a hurricane: people get off the streets
   view.drawn = 0;
   for (const npc of npcs) if (npc.stream && !npc.away && npc.group.visible) view.drawn++; // how many of the crowd are on screen
@@ -1218,7 +1578,14 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       // Topple over (backwards, forwards or to one side) with limbs going
       // limp, then lie there until it's time to be replaced.
       const rising = npc.getUp && npc.timer <= 0; // only thrown to the floor: he gets back up
-      npc.fall = rising ? npc.fall - dt * 2.2 : Math.min(1, npc.fall + dt * 2.2);
+      npc.fall = rising ? npc.fall - dt * 2.2 : Math.min(1, npc.fall + dt * 2.2 * (npc.fallPace || 1));
+      if (npc.reel) { // still going backwards from the blow as they go down
+        position.x += npc.reel.x * dt; position.z += npc.reel.z * dt;
+        const keep = Math.max(0, 1 - 4.5 * dt);
+        npc.reel.x *= keep; npc.reel.z *= keep;
+        pushOut(position, 0.35);
+        if (Math.hypot(npc.reel.x, npc.reel.z) < 0.12) npc.reel = null;
+      }
       if (rising && npc.fall <= 0) {
         npc.tilt.rotation.set(0, 0, 0);
         npc.tilt.position.y = 0;
@@ -1234,9 +1601,10 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
       const tipped = lying * lying; // slow at first, then faster, like a real fall
       npc.tilt.rotation[npc.fallWay[0]] = npc.fallWay[1] * Math.PI / 2 * tipped;
       npc.tilt.position.y = 0.12 * tipped;
+      npc.tilt.rotation.y = (npc.roll || 0) * tipped;                          // (nobody lands dead straight)
 for (const { bone, from, to: limp } of npc.deathPose) bone.quaternion.slerpQuaternions(from, limp, tipped);
       // The knees give first: they sag at the legs for a moment, and it is from there that they topple.
-      const buckle = Math.sin(Math.PI * Math.min(1, npc.fall / 0.62)) * (rising ? 0.5 : 1);
+      const buckle = Math.sin(Math.PI * Math.min(1, npc.fall / 0.62)) * (rising ? 0.5 : npc.crumple || 1);
       if (buckle > 0.01) {
         npc.legs ??= ['LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg'].map((name) => npc.model.getObjectByName(name));
         const across = limb.set(1, 0, 0).applyQuaternion(npc.group.quaternion).clone();
@@ -1251,6 +1619,7 @@ for (const { bone, from, to: limp } of npc.deathPose) bone.quaternion.slerpQuate
 
 if (npc.stun > 0) npc.stun -= dt;
     if (npc.rage > 0) npc.rage -= dt;
+    if (npc.tired > 0) npc.tired = Math.max(0, npc.tired - dt * (npc.state === 'chase' || npc.state === 'strike' ? 0.012 : 0.05)); // they get their breath back, slowly
     const stunned = npc.stun > 0;
     if (npc.shove) { // knocked back a step by a blow
       position.x += npc.shove.x * dt; position.z += npc.shove.z * dt;
@@ -1273,7 +1642,8 @@ if (npc.stun > 0) npc.stun -= dt;
     // Passers-by say something now and then when he is close, and cry out at the sight of a gun.
     npc.chatter -= dt;
     if (!npc.gang && npc.fighter === undefined && playerDistance < 7 && npc.chatter <= 0 && npcs.quiet <= 0 && (npc.state === 'idle' || npc.state === 'walk')) {
-      speak(npc, pick(npcs.threat ? SCARED : npc.lane?.island ? (position.z < -500 ? CUBAN : ISLAND) : npc.temper && Math.random() < 0.6 ? MOODS[npc.temper] : AMBIENT));
+      speak(npc, pickNew(npcs.threat ? SCARED : npc.lane?.island ? (position.z < -500 ? CUBAN : ISLAND) : npc.temper && Math.random() < 0.6 ? MOODS[npc.temper] : AMBIENT));
+      npc.look = { player: true, time: 2.6, wait: 0 };
       if (npc.temper === 'friendly') npc.chatter = 8 + Math.random() * 12; else if (npc.temper === 'grumpy' || npc.temper === 'timid') npc.chatter = 30 + Math.random() * 40; // (some never stop talking; some hardly start)
       npc.chatter = 18 + Math.random() * 30;
       npcs.quiet = 3.5;
@@ -1282,6 +1652,24 @@ if (npc.stun > 0) npc.stun -= dt;
     const close = playerDistance < 6;
     if (close && !npc.wasClose && npc.stream && !npc.gang && npc.fighter === undefined && (npc.state === 'idle' || npc.state === 'walk') && !npc.chat && !(npc.talkTime > 0) && !npcs.threat && !view.stormy && npcs.grip?.victim !== npc && (debug.greet || Math.random() < 1 / 20)) npc.approach = 10;
     if (close) npc.wasClose = true; else if (playerDistance > 9) npc.wasClose = false;
+    // A glance at him as he goes by (most people; not everybody).
+    if (playerDistance < 6 && !npc.glanced && (npc.state === 'idle' || npc.state === 'walk')) { npc.glanced = true; if (!npc.look && Math.random() < 0.65) npc.look = { player: true, time: 0.7 + Math.random() * 1.4, wait: Math.random() * 0.5 }; }
+    else if (playerDistance > 10) npc.glanced = false;
+    // They remember. Somebody he hit, or who watched him do something bad, knows him when he comes back: the nervous
+    // ones get out of his way, the ones with a temper come and finish it, and the rest keep an eye on him.
+    if (npc.grudge && (npc.state === 'idle' || npc.state === 'walk')) {
+      const g = npc.grudge;
+      if (clock > g.until) npc.grudge = null;
+      else if (playerDistance > 20) g.left = true;
+      else if (g.left && playerDistance < 11 && !npc.notice && !(npc.calling > 0) && npcs.grip?.victim !== npc && canSee(npc, playerPosition.x, playerPosition.y, playerPosition.z, 11)) {
+        g.left = false;
+        if (npc.chat) endChat(npc.chat);
+        npc.talkTime = 0; npc.approach = 0;
+        if (g.kind === 'hit' && (npc.temper === 'hothead' || npc.temper === 'tough' || npc.temper === 'grumpy') && weakness(npc) < 0.6) { speak(npc, pick(BACK_ANGRY), 3); npc.state = 'chase'; npc.timer = 20; npc.grudge = null; }
+        else if (g.kind === 'hit' || npc.temper === 'timid') { speak(npc, pick(BACK_SCARED), 3); npc.state = 'flee'; npc.timer = 7; }
+        else { speak(npc, pick(BACK_WARY), 3); npc.notice = { x: playerPosition.x, z: playerPosition.z, level: 1, loud: false, t: 0, wait: 0, what: 'back', until: 5 + Math.random() * 3, depth: 2, from: null }; }
+      }
+    }
     let pace = 0;       // 0 standing, 1 walking, 2 running
     let heading = null; // the way they want to face
     const held = npcs.grip?.victim === npc;
@@ -1354,7 +1742,9 @@ if (held) {
       if (npc.crew.alert > 0 && canTarget) {
         if (playerDistance < 32) npc.crew.alert = Math.max(npc.crew.alert, 12); // stays angry while he is near
         heading = Math.atan2(toPlayerX, toPlayerZ);
-        if (playerDistance > 11 && playerDistance < 60) { // closes in to shooting range
+        const hurtBad = weakness(npc) > 0.5 || npc.hurtLeg > 0;
+        if (hurtBad && playerDistance < 26) { stepAway(npc, playerPosition.x, playerPosition.z, 1.5 * vigour(npc), dt); pace = 0.9; } // badly hit: he backs off, still facing him
+        else if (!hurtBad && playerDistance > 11 && playerDistance < 60) { // closes in to shooting range
           position.x += toPlayerX / playerDistance * RUN_SPEED * 0.7 * dt;
           position.z += toPlayerZ / playerDistance * RUN_SPEED * 0.7 * dt;
           pace = 2;
@@ -1377,6 +1767,45 @@ if (held) {
           heading = npc.postFacing;
         }
       }
+    } else if (npc.calling > 0 && (npc.state === 'idle' || npc.state === 'walk' || npc.state === 'flee')) {
+      // Ringing the police. They do not take their eyes off him: as he comes nearer they back away, and if he comes
+      // for them (or has a gun out) they turn and run, phone still at their ear.
+      if (npc.chat) endChat(npc.chat);
+      Object.assign(npc, { state: 'idle', timer: Math.max(npc.timer, 1.5), notice: null, talkTime: 0, approach: 0 });
+      npc.bolt = playerDistance < 4.5 || (npcs.threat && playerDistance < 14) ? 1.4 : Math.max(0, (npc.bolt || 0) - dt);
+      if (npc.bolt > 0) { heading = stepAway(npc, playerPosition.x, playerPosition.z, RUN_SPEED * 0.9 * vigour(npc), dt); pace = 2; }
+      else { heading = Math.atan2(toPlayerX, toPlayerZ); if (playerDistance < 10) { stepAway(npc, playerPosition.x, playerPosition.z, 1.05, dt); pace = 0.7; } }
+    } else if (npc.notice && (npc.state === 'idle' || npc.state === 'walk')) {
+      // They have noticed something. First they stop and look (a beat late, the way people do; and somebody who only
+      // caught it from the person next to them looks at that person first). Then it depends who they are: some run,
+      // some back off and watch, some just stand and stare. And whatever they do, the people near them notice that.
+      const n = npc.notice;
+      if (npc.chat) endChat(npc.chat);
+      Object.assign(npc, { state: 'idle', timer: Math.max(npc.timer, 1), talkTime: 0, approach: 0 });
+      n.t += dt;
+      if (!n.what && n.from && !n.from.away) heading = Math.atan2(n.from.group.position.x - position.x, n.from.group.position.z - position.z);
+      else if (n.t > Math.min(0.3, n.wait)) heading = playerDistance < 40 ? Math.atan2(toPlayerX, toPlayerZ) : Math.atan2(n.x - position.x, n.z - position.z);
+      const bolt = () => { npc.notice = null; npc.state = 'flee'; npc.timer = 5 + Math.random() * 5; };
+      if (!n.what && n.t > n.wait) {
+        const nerve = ({ timid: 0.05, calm: 0.5, friendly: 0.45, grumpy: 0.65, hothead: 0.85, tough: 1 }[npc.temper] ?? 0.5) + Math.random() * 0.3;
+        const fright = (n.level >= 3 ? 0.95 : n.level === 2 ? 0.7 : 0.3) + (n.loud ? 0.25 : 0) + (playerDistance < 6 ? 0.15 : 0) - (n.depth ? 0.2 : 0);
+        if (nerve < fright && !npc.still) { bolt(); if (npcs.quiet <= 0) { speak(npc, pick(SEEN_RUN), 2.4); npcs.quiet = 1.2; } }
+        else {
+          n.what = playerDistance < 8 ? 'back' : 'watch';
+          n.until = n.t + 4 + Math.random() * 6;
+          if (npcs.quiet <= 0 && Math.random() < 0.6) { speak(npc, pick(n.depth ? SEEN_NEXT : SEEN_STAY), 3); npcs.quiet = 1.8; }
+        }
+        if (n.depth < 2) for (const other of npcs) { // ...and it spreads
+          if (other === npc || !ordinary(other) || other.notice || other.calling > 0 || (other.state !== 'idle' && other.state !== 'walk')) continue;
+          const there = other.group.position;
+          if (Math.hypot(there.x - position.x, there.z - position.z) < 10 && Math.abs(there.y - position.y) < 3 && clearTo(other, position.x, position.y, position.z))
+            other.notice = { x: n.x, z: n.z, level: n.level, loud: false, t: 0, wait: 0.5 + Math.random() * 0.9, what: null, depth: n.depth + 1, from: npc };
+        }
+      } else if (n.what) {
+        if (playerDistance < 3.2 && npc.temper !== 'tough' && npc.temper !== 'hothead' && !npc.still) bolt();           // he is coming this way
+        else if (n.what === 'back' && playerDistance < 9 && !npc.still) { stepAway(npc, playerPosition.x, playerPosition.z, 1.0, dt); pace = 0.7; }
+        if (npc.notice && n.t > n.until) { npc.notice = null; npc.timer = 0.3; }
+      }
     } else if (npc.state === 'mug') {
       // A mugger: runs up to him and stands there with the knife out.
       heading = Math.atan2(toPlayerX, toPlayerZ);
@@ -1398,7 +1827,7 @@ if (held) {
           else {
             const talker = chat.said % 2 ? chat.b : chat.a, line = chat.lines[chat.said++];
             speak(talker, line, 2.6);
-            chat.next = chat.time + 2.2 + line.length * 0.03;
+            chat.next = chat.time + 2.0 + line.length * 0.03 + Math.random() * 1.3; // (nobody answers on the beat)
           }
         }
       }
@@ -1417,8 +1846,8 @@ if (held) {
     } else if (npc.state === 'flee') {
       // Running for it: straight away from him, as fast as they can go.
       const fx = position.x - playerPosition.x, fz = position.z - playerPosition.z, far = Math.hypot(fx, fz) || 1, wasX = position.x, wasZ = position.z;
-      position.x += fx / far * RUN_SPEED * dt;
-      position.z += fz / far * RUN_SPEED * dt;
+      position.x += fx / far * RUN_SPEED * vigour(npc) * dt;                    // (hurt, or out of breath, they do not get away so fast)
+      position.z += fz / far * RUN_SPEED * vigour(npc) * dt;
       if (npc.lane?.area && !onJamaica(position.x, position.z, 0.95)) { position.x = wasX; position.z = wasZ; } // (not into the sea)
       pushOut(position, 0.35);
       heading = Math.atan2(fx, fz);
@@ -1485,30 +1914,34 @@ if (held) {
 const street = npc.fighter === undefined;                                // (boxers come straight in; people in the street square up first)
       if (stunned) {
         // reeling: nothing, for a moment
-      } else if (street && playerDistance <= STRIKE_RANGE + 0.5 && (npc.sizeUp ??= 0.15 + Math.random() * 0.75) > 0) {
+      } else if (street && playerDistance <= STRIKE_RANGE + 0.5 && (npc.sizeUp ??= (0.15 + Math.random() * 0.75) * (1 + 1.6 * (npc.tired || 0)) + (Math.random() < 0.18 ? 0.5 + Math.random() * 0.7 : 0)) > 0) {
         // Sizing him up: a step or two round to one side, and nobody waits the same length of time before they swing.
         npc.sizeUp -= dt;
         npc.circle ??= Math.random() < 0.5 ? -1 : 1;
-        position.x += -toPlayerZ / playerDistance * npc.circle * 1.15 * dt;
-        position.z += toPlayerX / playerDistance * npc.circle * 1.15 * dt;
+        if (Math.random() < dt * 0.5) npc.circle = -npc.circle;                // (round the other way)
+        const inOut = playerDistance < 0.95 ? -0.7 : Math.sin(clock * 3.1 + (npc.seed || 0)) * 0.5; // in and out as they go round
+        position.x += (-toPlayerZ * npc.circle * 1.15 + toPlayerX * inOut) / playerDistance * dt;
+        position.z += (toPlayerX * npc.circle * 1.15 + toPlayerZ * inOut) / playerDistance * dt;
         pace = 0.8;
       } else if (playerDistance <= STRIKE_RANGE + (street ? 0.5 : 0)) {
         npc.state = 'strike';
         npc.strikeTime = 0;
         npc.struck = false;
         npc.sizeUp = undefined; npc.circle = undefined;
+        npc.tempo = (0.85 + Math.random() * 0.4) * (1 - 0.25 * (npc.tired || 0)); // no two swings at the same speed, and slower as they tire
+        npc.tired = Math.min(1, (npc.tired || 0) + 0.045);
       } else if (npc.timer <= 0) {
         npc.state = 'idle'; // gave up
         npc.timer = 2;
       } else {
-        const stride = Math.min(RUN_SPEED * dt, playerDistance - STRIKE_RANGE + 0.05);
+        const stride = Math.min(RUN_SPEED * vigour(npc) * dt, playerDistance - STRIKE_RANGE + 0.05);
         position.x += toPlayerX / playerDistance * stride;
         position.z += toPlayerZ / playerDistance * stride;
         pace = 2;
       }
     } else if (npc.state === 'strike') {
       heading = Math.atan2(toPlayerX, toPlayerZ);
-if (!stunned) npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1); // (boxers swing faster)
+if (!stunned) npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1) * (npc.tempo || 1); // (boxers swing faster)
       if (!stunned && npc.strikeTime > 0.2 && npc.strikeTime < 0.45 && playerDistance > STRIKE_RANGE) { // they step in behind the punch
         const stepIn = Math.min(3.2 * dt, playerDistance - STRIKE_RANGE);
         position.x += toPlayerX / playerDistance * stepIn; position.z += toPlayerZ / playerDistance * stepIn;
@@ -1523,8 +1956,9 @@ if (!stunned) npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1); // (boxers 
         }
       }
       if (npc.strikeTime >= 1) {
-        if (npc.rage > 0) { npc.state = 'chase'; npc.timer = npc.rage; npc.strikeTime = 0; npc.struck = false; npc.sizeUp = 0.1 + Math.random() * 0.25; } // not finished with him: again, and again
+        if (npc.rage > 0) { npc.state = 'chase'; npc.timer = npc.rage; npc.strikeTime = 0; npc.struck = false; npc.sizeUp = (0.1 + Math.random() * 0.3) * (1 + 1.5 * (npc.tired || 0)) + (Math.random() < 0.12 ? 0.6 : 0); } // not finished with him: again, and again (with a breath between, as it goes on)
         else if (npc.duo) { npc.state = 'idle'; npc.timer = 1; }
+        else if (!npc.still && npc.fighter === undefined && (npc.temper === 'hothead' || npc.temper === 'tough') && npc.timer > 3 && weakness(npc) < 0.7) { npc.state = 'chase'; npc.strikeTime = 0; npc.struck = false; } // one is not enough for somebody like that
         else if (npc.still) { npc.state = 'idle'; npc.timer = 99; } else if (npc.stream) stroll(npc); else wander(npc, 10, 18); // point made; they walk off
       }
     }
@@ -1536,7 +1970,7 @@ if (!stunned) npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1); // (boxers 
       const mx = position.x - npc.last.x, mz = position.z - npc.last.z;
       if (Math.hypot(mx, mz) < 1.2) {
         npc.gait ??= 0.84 + Math.random() * 0.34;
-        const quick = npc.state === 'walk' ? npc.gait : 1, ease = Math.min(1, (npc.state === 'walk' ? 4.5 : 9) * dt);
+        const quick = npc.state === 'walk' ? npc.gait * (npc.hurtLeg > 0 ? 0.55 : 1) : 1, ease = Math.min(1, (npc.state === 'walk' ? 4.5 : 9) * dt);
         npc.vx = (npc.vx || 0) + (mx / dt * quick - (npc.vx || 0)) * ease;
         npc.vz = (npc.vz || 0) + (mz / dt * quick - (npc.vz || 0)) * ease;
         position.x = npc.last.x + npc.vx * dt;
@@ -1546,6 +1980,14 @@ if (!stunned) npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1); // (boxers 
         if (other === npc || other.state === 'dead' || other.away) continue;
         const ox = position.x - other.group.position.x, oz = position.z - other.group.position.z, gap = Math.hypot(ox, oz);
         if (gap < 0.75 && gap > 0.001) { const shove = (0.75 - gap) * 0.5; position.x += (ox / gap - oz / gap * 0.7) * shove; position.z += (oz / gap + ox / gap * 0.7) * shove; }
+        else if (npc.state === 'walk' && gap < 2.1 && gap > 0.001) { // somebody right in front: they ease off and drift round, before it comes to bumping
+          const fx = Math.sin(npc.group.rotation.y), fz = Math.cos(npc.group.rotation.y);
+          if ((-ox * fx - oz * fz) / gap > 0.7) { const near = (2.1 - gap) / 1.35; position.x += (-fx * WALK_SPEED * 0.45 + fz * 0.6) * near * dt; position.z += (-fz * WALK_SPEED * 0.45 - fx * 0.6) * near * dt; }
+        }
+      }
+      if (npc.state === 'walk' && playerDistance < 2.1 && playerDistance > 0.3) { // and the same for him: round, not into
+        const fx = Math.sin(npc.group.rotation.y), fz = Math.cos(npc.group.rotation.y);
+        if ((toPlayerX * fx + toPlayerZ * fz) / playerDistance > 0.7) { const near = (2.1 - playerDistance) / 1.8; position.x += (-fx * WALK_SPEED * 0.45 + fz * 0.6) * near * dt; position.z += (-fz * WALK_SPEED * 0.45 - fx * 0.6) * near * dt; }
       }
     } else if (!onFoot) npc.vx = npc.vz = 0;
     pushOut(position, 0.35); // can't walk through walls
@@ -1578,6 +2020,9 @@ if (!stunned) npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1); // (boxers 
     if (npc.react && npc.cb) poseReact(npc, dt);
     if (npc.block > 0 && npc.cb) poseBlock(npc, dt);
     if (npc.dodge > 0 && npc.cb) poseDodge(npc, dt);
+    const talking = speeches.some((speech) => speech.who === npc);
+    if (npc.cb && npc.state !== 'strike') { poseLook(npc, dt, playerPosition); poseTalk(npc, dt, talking); }
+    if (npc.cb) poseHurt(npc, dt);
     if (npc.calling > 0 && npc.cb) poseCall(npc, dt);
     if (npc.nose > 0 && npc.cb && npc.state !== 'dead') poseNose(npc, dt);
     if (npc.gang && npc.aiming) poseAim(npc, playerPosition);
@@ -1585,7 +2030,7 @@ if (!stunned) npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1); // (boxers 
     if (npc.choke > 0.01) poseChoked(npc, npc.choke, (npc.chokeTime || 0) / CHOKE_TIME);
     if (npc.parts) fidget(npc, dt);
     if (npc.hair) swayHair(npc, dt, going);
-    if (npc.face) liveFace(npc, dt, speeches.some((speech) => speech.who === npc));
+    if (npc.face) liveFace(npc, dt, talking, playerDistance < 25);
   }
 }
 
@@ -1657,7 +2102,7 @@ function sheen(material) {
   sheens.set(material.uuid, copy);
   return copy;
 }
-function makeFaceLife(model, tint) {
+function makeFaceLife(model, tint, hair) {
   const head = model.getObjectByName('Head'), eyes = ['LeftEye', 'RightEye'].map((name) => model.getObjectByName(name)).filter((eye) => eye && eye.parent === head);
   if (!head || eyes.length < 2) return null;
   let tone = null;
@@ -1669,21 +2114,51 @@ function makeFaceLife(model, tint) {
   mouth.scale.set(1.25, 0.3, 0.3);
   mouth.visible = false;
   head.add(mouth);
-  return { eyes: eyes.map((bone) => ({ bone, rest: bone.quaternion.clone() })), lids, lidTone, lidPaint, mouth, blinkIn: 1 + Math.random() * 4, blink: 0, lookIn: Math.random() * 3, yaw: 0, pitch: 0, wantYaw: 0, wantPitch: 0, said: 0 };
+  // The small things that are only seen close to: a glint in each eye, lips that part over teeth when they speak,
+  // and eyebrows (the colour of their hair) that go up when they are frightened and down when they are angry.
+  let skinned = null, wantBrows = false;
+  model.traverse((part) => { if (part.isSkinnedMesh && part.skeleton?.bones.some((bone) => bone.name === 'Head')) { skinned = part; wantBrows = wantBrows || !!part.material.userData?.brows; } });
+  const at = skinned ? headVerts(skinned) : null, extras = new THREE.Group();
+  head.add(extras);
+  const small = (geometry, paint, x, y, z) => { const mesh = new THREE.Mesh(geometry, paint); mesh.position.set(x, y, z); extras.add(mesh); return mesh; };
+  const ball = new THREE.SphereGeometry(1, 12, 8), eyeFront = at?.eyeFront ?? eyes[0].position.z + 0.012;
+  const glintPaint = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const glints = eyes.map((eye) => { const glint = small(ball, glintPaint, eye.position.x + 0.0032, eye.position.y + 0.0034, eyeFront - 0.0004); glint.scale.setScalar(0.0014); return glint; });
+  const lipPaint = new THREE.MeshStandardMaterial({ color: lidTone.clone().multiply(new THREE.Color(0.84, 0.58, 0.58)), roughness: 0.42 });
+  const lipTop = small(ball, lipPaint, 0, mouth.position.y + 0.0036, mouth.position.z + 0.0012), lipLow = small(ball, lipPaint, 0, mouth.position.y - 0.0042, mouth.position.z + 0.0012);
+  lipTop.scale.set(0.0175, 0.0022, 0.0042); lipLow.scale.set(0.016, 0.0028, 0.0048);
+  const teeth = small(new THREE.BoxGeometry(0.023, 0.0042, 0.003), new THREE.MeshStandardMaterial({ color: 0xf1eee4, roughness: 0.25 }), 0, mouth.position.y + 0.0016, mouth.position.z + 0.0034);
+  lipTop.visible = lipLow.visible = teeth.visible = false;
+  let brows = [];
+  if (wantBrows && hair !== undefined) {
+    const browPaint = new THREE.MeshStandardMaterial({ color: new THREE.Color(hair).multiplyScalar(0.82), roughness: 0.9 });
+    brows = [1, -1].map((side) => { const brow = small(ball, browPaint, side * (at.ex + 0.003), at.ey + 0.0155, at.browZ - 0.0019); brow.scale.set(0.0175, 0.0026, 0.003); brow.rotation.set(0, side * 0.3, -side * 0.1); return { mesh: brow, side, y: brow.position.y }; });
+  }
+  return { extras, glints, lipTop, lipLow, lipY: lipLow.position.y, teeth, brows, brow: 0, eyes: eyes.map((bone) => ({ bone, rest: bone.quaternion.clone() })), lids, lidTone, lidPaint, mouth, blinkIn: 1 + Math.random() * 4, blink: 0, lookIn: Math.random() * 3, yaw: 0, pitch: 0, wantYaw: 0, wantPitch: 0, said: 0 };
 }
-function liveFace(npc, dt, talking) {
+function liveFace(npc, dt, talking, near = true) {
   const face = npc.face;
-  if ((face.blinkIn -= dt) <= 0) { face.blink = 0.15; face.blinkIn = Math.random() < 0.12 ? 0.3 : 2.6 + Math.random() * 4.6; } // (now and then, two blinks close together)
+  if (face.extras) face.extras.visible = near; // (the small things are only there when he is near enough to see them)
+  if ((face.blinkIn -= dt) <= 0) { face.blink = 0.15; face.blinkIn = Math.random() < 0.12 ? 0.3 : 1.8 + Math.random() * 3.6; } // (now and then, two blinks close together)
   face.blink = Math.max(0, face.blink - dt);
   const shut = face.blink > 0 ? Math.sin(Math.PI * (1 - face.blink / 0.15)) : 0;
   for (const lid of face.lids) { lid.visible = shut > 0.08; lid.scale.y = 0.2 + 0.85 * shut; }
+  if (face.glints) for (const glint of face.glints) glint.visible = shut < 0.5;
+  if (face.brows?.length) { // up (and together) with fright, down with anger, and a little life in them while they talk
+    const scared = npc.state === 'flee' || !!npc.notice || npc.calling > 0 || npc.handsUp > 0.05 || npc.choke > 0.3 || npc.nose > 0, angry = npc.state === 'chase' || npc.state === 'strike' || npc.state === 'mug' || npc.rage > 0;
+    const want = scared ? 1 : angry ? -1 : talking ? 0.3 + 0.3 * Math.sin(face.said * 2.1) : 0;
+    face.brow += (want - face.brow) * Math.min(1, 8 * dt);
+    for (const brow of face.brows) { brow.mesh.position.y = brow.y + (face.brow > 0 ? 0.0042 : 0.0026) * face.brow; brow.mesh.rotation.z = -brow.side * (0.1 + (face.brow > 0 ? 0.2 : 0.32) * face.brow); }
+  }
   if ((face.lookIn -= dt) <= 0) { // mostly straight ahead; a glance aside one time in three
-    const glance = !talking && !(npc.talkTime > 0) && Math.random() < 0.33;
+    const glance = !talking && !(npc.talkTime > 0) && Math.random() < 0.5;
+    if (glance && Math.random() < 0.35 && face.blink <= 0) face.blink = 0.15; // (eyes often shut for an instant as they move)
     face.wantYaw = glance ? (Math.random() - 0.5) * 0.62 : 0;
     face.wantPitch = glance ? (Math.random() - 0.5) * 0.18 : 0;
-    face.lookIn = glance ? 0.5 + Math.random() * 1.1 : 1.6 + Math.random() * 4.2;
+    face.lookIn = glance ? 0.4 + Math.random() * 1.1 : 0.9 + Math.random() * 2.8;
   }
-  face.yaw += (face.wantYaw - face.yaw) * Math.min(1, 16 * dt);            // eyes move in quick jumps
+  const lead = THREE.MathUtils.clamp((npc.lookYaw || 0) * 0.5, -0.3, 0.3);   // looking round: the eyes get there first
+  face.yaw += (face.wantYaw + lead - face.yaw) * Math.min(1, 16 * dt);            // eyes move in quick jumps
   face.pitch += (face.wantPitch - face.pitch) * Math.min(1, 16 * dt);
   eyeTurn.setFromEuler(eyeAim.set(face.pitch, face.yaw, 0));
   for (const eye of face.eyes) eye.bone.quaternion.copy(eye.rest).premultiply(eyeTurn);
@@ -1692,7 +2167,12 @@ function liveFace(npc, dt, talking) {
     const open = Math.abs(Math.sin(face.said * 11.5)) * (0.45 + 0.55 * Math.abs(Math.sin(face.said * 3.7 + 1)));  // syllables, in bursts like words
     face.mouth.visible = open > 0.14;
     face.mouth.scale.y = 0.22 + open * 0.75;
-  } else face.mouth.visible = false;
+    if (face.teeth) { // the lips part, and there are teeth behind them
+      face.lipTop.visible = face.lipLow.visible = open > 0.14;
+      face.lipLow.position.y = face.lipY - open * 0.0042;
+      face.teeth.visible = open > 0.34;
+    }
+  } else { face.mouth.visible = false; if (face.teeth) face.lipTop.visible = face.lipLow.visible = face.teeth.visible = false; }
 }
 // Hair swings back as they walk, bounces with each step, and lifts in the wind.
 function swayHair(npc, dt, going) {
@@ -1732,6 +2212,7 @@ function inSight(view, position, limit = 170) {
 }
 // Take somebody out of the crowd (they are parked far off the map, and nothing is worked out for them).
 function leaveCrowd(npc) {
+  clearGore(npc);
   npc.away = true;
   npc.retry = 0.3 + Math.random();
   npc.group.visible = false;
@@ -1769,7 +2250,7 @@ function joinCrowd(npc, view) {
     npc.tilt.position.y = 0;
     if (npc.deathPose) { for (const { bone, from } of npc.deathPose) bone.quaternion.copy(from); npc.deathPose = null; }
     Object.assign(npc, { health: npc.maxHealth ?? HEALTH, state: 'idle', timer: Math.random() * 2, fall: 0, away: false, first: false, lane, nextLane: null,
-      dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false, cross: null, stabber: false });
+      dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false, cross: null, stabber: false, notice: null, grudge: null, hold: null, calling: 0, tired: 0, look: null, reel: null, hungUp: false, bolt: 0 });
     npc.group.position.copy(spot);
     npc.group.rotation.y = lane.area ? Math.random() * Math.PI * 2 : lane.along === 'x' ? npc.dir * Math.PI / 2 : (npc.dir > 0 ? 0 : Math.PI);
     return;
@@ -1796,7 +2277,7 @@ export function stepOut(npcs, x, z, facing = 0) {
   who.tilt.position.y = 0;
   if (who.deathPose) { for (const { bone, from } of who.deathPose) bone.quaternion.copy(from); who.deathPose = null; }
   Object.assign(who, { health: who.maxHealth ?? HEALTH, state: 'idle', timer: 1.1, fall: 0, away: false, first: false, lane, nextLane: null,
-    dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false, cross: null, stabber: false });
+    dir: Math.random() < 0.5 ? -1 : 1, stuck: 0, blocked: 0, talkTime: 0, getUp: false, cross: null, stabber: false, notice: null, grudge: null, hold: null, calling: 0, tired: 0, look: null, reel: null, hungUp: false, bolt: 0 });
   who.group.position.set(x, 0, z);
   who.group.rotation.y = facing;
   who.group.visible = true;
@@ -1852,7 +2333,7 @@ export function speak(who, text, time = 3.6) {
   else speeches.push({ who, text, time });
 }
 const pick = (lines) => lines[(Math.random() * lines.length) | 0];
-const AMBIENT = ['Hot one today, huh?', 'Nice hat.', 'You seen the size of the gators in that lake?', 'Morning.', 'Excuse me.', 'I love this town.', 'Rent went up again.',
+const AMBIENT = ['You hear about the bank?', 'Traffic is terrible today.', 'Is it always this humid?', 'Ferry is late again.', 'Smells like rain.', 'Long day.', 'Hot one today, huh?', 'Nice hat.', 'You seen the size of the gators in that lake?', 'Morning.', 'Excuse me.', 'I love this town.', 'Rent went up again.',
   'Did you hear about the fight club?', 'I could go for a cold beer.', 'Watch out for the Sharks round here.', 'My feet are killing me.', 'Is that the guy from the penthouse?',
   'Lost fifty at the casino last night.', 'Somebody stole my cousin\'s car.', 'Beach is lovely this time of day.', 'Hey.', 'Fish are biting off the pier, I hear.', 'Too many cops about lately.'];
 // What two islanders say when they stop for a chat: one line each, turn about.
@@ -1896,6 +2377,17 @@ const HIT_BACK = {
   grumpy: ['Right. That does it.', 'I have had enough of people like you!'],
   friendly: ['Hey! What was that for?!', 'I thought we were getting on!'],
 };
+MOODS.calm.push('Afternoon.', 'Quiet today.', 'Good to be out.', 'Not a cloud up there.', 'Mind how you go.');
+MOODS.timid.push('Oh. Hello.', 'After you. Sorry.', 'I was just... never mind.', 'Is it safe round here?');
+MOODS.hothead.push('Watch it.', 'You want to say something?', 'Keep staring. See what happens.', 'Not today, pal.');
+MOODS.friendly.push('Beautiful day, right?', 'Hey, good to see a friendly face!', 'You have a good one now!', 'Nice to see you out and about!');
+MOODS.grumpy.push('Nobody says excuse me any more.', 'Noise, noise, noise.', 'What now?', 'Should be a law against it.');
+MOODS.tough.push('You lost?', 'Walk on.', 'I have seen you around.', 'Do not start.');
+HIT_BACK.timid.push('Why?! What did I do?', 'Somebody! Please!');
+HIT_BACK.hothead.push('Oh, it is ON!', 'You just made my day, pal!');
+HIT_BACK.tough.push('Okay. Now I am awake.', 'You hit like my grandmother.');
+HIT_BACK.grumpy.push('You little thug!', 'I am too old for this, but here we go!');
+HIT_BACK.friendly.push('Are you out of your mind?!', 'That is not okay! Not okay!');
 const ANGRY = ['What is WRONG with you?!', 'Oh, you want some?!', 'Come here!', 'You picked the wrong one, pal!', 'That\'s it!'];
 // The nearest living person in front of him, close enough to speak to.
 export function findListener(npcs, position, facing) {
@@ -2085,7 +2577,7 @@ export function floorNpc(npc, byPosition, seconds) {
   if (npc.state === 'dead') return;
   const position = npc.group.position;
   npc.group.rotation.y = Math.atan2(byPosition.x - position.x, byPosition.z - position.z);
-  Object.assign(npc, { state: 'dead', fall: 0, timer: Math.max(seconds, npc.officer ? OFFICER_RESPAWN : RESPAWN_TIME), getUp: false, fallWay: FALL_WAYS[0], aiming: false });
+  Object.assign(npc, { state: 'dead', fall: 0, timer: Math.max(seconds, npc.officer ? OFFICER_RESPAWN : RESPAWN_TIME), getUp: false, fallWay: FALL_WAYS[0], aiming: false, fallPace: 1, crumple: 1, roll: (Math.random() - 0.5) * 0.6, reel: null, calling: 0, hungUp: true, notice: null, hold: null });
   npc.deathPose = makeDeathPose(npc);
 }
 
@@ -2154,7 +2646,7 @@ export function findNpcHit(npcs, origin, direction, maxDistance) {
     const distance = (-b - Math.sqrt(inside)) / (2 * a);
     if (distance <= 0 || distance >= maxDistance || (best && distance >= best.distance)) continue;
     const height = origin.y + direction.y * distance - p.y;
-    if (height >= 0 && height <= HEIGHT) best = { npc, distance };
+    if (height >= 0 && height <= HEIGHT) best = { npc, distance, height };
   }
   return best;
 }
@@ -2237,6 +2729,8 @@ export function provokeNpc(npc) {
   if (npc.state === 'dead' || npc.state === 'strike' || npc.officer) return; // (officers just arrest you)
   if (npc.duo === 'tan') return;                                           // (he is too busy with his nose; it is his friend who comes)
   if (npc.gang) { npc.crew.alert = 25; return; } // hurt one and the whole gang turns on you
+  // Nearly beaten, they have had enough: hands up, and off as fast as they still can.
+  if (weakness(npc) > 0.72 && !(npc.rage > 0) && !npc.duo && npc.fighter === undefined && !npc.armed) { speak(npc, pick(BEATEN), 2.6); npc.talkTime = 0; npc.notice = null; npc.state = 'flee'; npc.timer = 10; return; }
   // What they do about it depends on who they are: the timid run, a hothead will not let it go, and most give up after a bit.
   if (npc.temper === 'timid' && !npc.armed) { speak(npc, pick(HIT_BACK.timid)); npc.talkTime = 0; npc.state = 'flee'; npc.timer = 9; return; }
   if (npc.fighter === undefined) speak(npc, pick(HIT_BACK[npc.temper] || ANGRY));
@@ -2249,6 +2743,8 @@ export function hitNpc(npc, shooterPosition, damage = DAMAGE, way = null) {
   if (npc.state === 'dead') return false;
   if (npc.duo === 'tan' && way) noseHit(npc);                              // a fist (or a boot) in the face
   npc.health -= damage;
+  npc.calling = 0; npc.hungUp = true; npc.notice = null;                   // (no more phone call)
+  if (ordinary(npc) && !npc.stabber) npc.grudge = { kind: 'hit', until: clock + 300, left: false }; // they will know him again
   if (npc.health <= 0) {
     const position = npc.group.position;
     npc.state = 'dead';
@@ -2257,7 +2753,13 @@ export function hitNpc(npc, shooterPosition, damage = DAMAGE, way = null) {
     if (npc.gang) { npc.crew.alert = 25; npc.aiming = false; npc.flash.visible = false; }
     // Face the shooter, then fall a random way in a random heap.
     npc.group.rotation.y = Math.atan2(shooterPosition.x - position.x, shooterPosition.z - position.z);
-    npc.fallWay = way === 'back' ? FALL_WAYS[0] : way === 'side' ? FALL_WAYS[Math.random() < 0.5 ? 3 : 4] : FALL_WAYS[(Math.random() * FALL_WAYS.length) | 0]; // (a fist or a boot sends them the way it was going)
+    const hard = Math.min(1.5, damage / 18), dx = position.x - shooterPosition.x, dz = position.z - shooterPosition.z, far = Math.hypot(dx, dz) || 1;
+    npc.fallPace = way ? (0.72 + 0.5 * hard) * (0.85 + Math.random() * 0.3) : 0.9 + Math.random() * 0.5; // a big one puts them down fast; a small one, on top of the rest, and they just fold
+    npc.crumple = way === 'fold' ? 1.3 : way && hard < 0.6 ? 1.5 : 0.7 + Math.random() * 0.5;
+    npc.roll = (Math.random() - 0.5) * 0.7;
+    npc.reel = way && !npc.still ? { x: dx / far * (way === 'fold' ? 0.5 : 2.6 * hard), z: dz / far * (way === 'fold' ? 0.5 : 2.6 * hard) } : null;
+    npc.hold = null; npc.look = null;
+    npc.fallWay = way === 'fold' ? FALL_WAYS[2] : way === 'back' ? FALL_WAYS[0] : way === 'side' ? FALL_WAYS[Math.random() < 0.5 ? 3 : 4] : FALL_WAYS[(Math.random() * FALL_WAYS.length) | 0]; // (a fist or a boot sends them the way it was going)
     npc.react = null; npc.shove = null; npc.block = 0;
     npc.deathPose = makeDeathPose(npc);
     return true;

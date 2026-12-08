@@ -446,7 +446,7 @@ export function createSea(scene, shoreX, fog, sunDirection) {
 const ROUGH = { green: 0.05, purple: 0.14, yellow: 0.45, red: 1, storm: 1.3 };
 // Once the islands are made: a map of the sheltered water round them, where the big waves do not reach.
 export function shelterIslands(seaParts) {
-  const n = 192, x0 = 2340, z0 = -1140, w = 1280, h = 1400, raw = new Float32Array(n * n), data = new Uint8Array(n * n * 4);
+  const n = 256, x0 = 1700, z0 = -1140, w = 1920, h = 2300, raw = new Float32Array(n * n), data = new Uint8Array(n * n * 4);
   for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
     const x = x0 + (i + 0.5) / n * w, z = z0 + (j + 0.5) / n * h;
     if (sea.lands.some((land) => land(x, z) !== undefined)) raw[j * n + i] = 1;
@@ -609,6 +609,15 @@ export function updateJetSkis(seaParts, time, dt, ridden, input) {
 }
 
 // The jet ski within reach of `position`, if any.
+// One more jet ski, moored somewhere else (off the pier in the Bahamas).
+export function addJetSki(seaParts, x, z, heading, hull, trim) {
+  const ski = makeJetSki(hull, trim), wake = makeSpray();
+  ski.position.set(x, WATER, z);
+  ski.rotation.order = 'YXZ';
+  ski.rotation.y = heading;
+  seaParts.skis[0].group.parent.add(ski, wake);
+  seaParts.skis.push({ group: ski, wake, heading, speed: 0, steer: 0, phase: x * 0.37, engine: null, jetSki: true, seat: { back: -0.25, height: 0.62 } });
+}
 export function jetSkiNear(seaParts, position) {
   return seaParts.skis.find((ski) => Math.hypot(ski.group.position.x - position.x, ski.group.position.z - position.z) < 3.8) || null;
 }
