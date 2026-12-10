@@ -198,6 +198,23 @@ export function makeHair(key, colour = 0x2a1d14) {
   }
   return hair;
 }
+// The Comrade's hat: a fur ushanka with the ear flaps tied up over the top, and a red star on the front.
+export function makeUshanka() {
+  const hat = new THREE.Group();
+  const fur = plain(0x4a443c, 1), darkFur = plain(0x38332d, 1);
+  const add = (geometry, material, x, y, z) => { const mesh = new THREE.Mesh(geometry, material); mesh.position.set(x, y, z); mesh.castShadow = true; hat.add(mesh); return mesh; };
+  add(new THREE.CylinderGeometry(0.112, 0.12, 0.1, 22), fur, 0, 0.115, 0).scale.z = 1.1;                                   // the crown
+  add(new THREE.SphereGeometry(0.112, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), fur, 0, 0.165, 0).scale.set(1, 0.3, 1.1);       // its rounded top
+  for (const side of [-1, 1]) add(new THREE.SphereGeometry(0.06, 12, 8), darkFur, side * 0.118, 0.115, -0.01).scale.set(0.34, 0.95, 1.5); // ear flaps, turned up
+  add(new THREE.SphereGeometry(0.06, 12, 8), darkFur, 0, 0.105, 0.118).scale.set(1.5, 0.75, 0.3);                           // the front flap
+  add(new THREE.SphereGeometry(0.06, 12, 8), darkFur, 0, 0.11, -0.125).scale.set(1.6, 0.85, 0.3);                           // and the back
+  const points = [];
+  for (let i = 0; i < 10; i++) { const a = Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 0.011 : 0.027; points.push(new THREE.Vector2(Math.cos(a) * r, Math.sin(a) * r)); }
+  add(new THREE.ExtrudeGeometry(new THREE.Shape(points), { depth: 0.006, bevelEnabled: false }), plain(0xc8141e, 0.4), 0, 0.108, 0.136);
+  hat.position.set(0, CY + 0.002, CZ - 0.004);
+  hat.rotation.x = -0.1;
+  return hat;
+}
 // His hat, made again in code so that it sits over a new haircut.
 export function makeHat() {
   const hat = new THREE.Group();

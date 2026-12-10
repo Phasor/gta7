@@ -45,7 +45,8 @@ import { buildSolids, pushOutSolids, pushOutPerson, pushOutCar, showSolids, soli
 import { planBatches, buildBatches, watchBatches, batchCount, makePlaces, updatePlaces, placesAwake, updateCells, cellsAwake } from './batch.js';
 import { createFootball, updateFootball } from './football.js';
 import { createTornado, updateTornado, wreck, updateWreck } from './tornado.js';
-import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat } from './brewst.js';
+import { createMechanic, createBarber, HAIRCUTS, makeHair, makeHat, makeUshanka } from './brewst.js';
+import { smoothBlocks } from './smooth.js';
 import { rayToObstacle, ceilingAt, roomLimit, waterDepthAt, seaBedAt, terrainAt, floorAt, wind, sea as seaNow, swellAt, pushOut } from './world.js';
 import { createGun, updateGun, fireGun, createDisplayGun, setWeapon, emitSmoke, emitBloodMist, emitSteam } from './gun.js';
 import { createNpcs, updateNpcs, findNpcHit, hitNpc, provokeNpc, playStrike, findGrab, neckSpot, strangle, CHOKE_TIME, floorNpc, reviveNpc, speeches, speak, findListener, replyTo, armNpc, pickMugger, dismissNpc, debug as npcDebug, arrestNpc, scareNpc, stepOut, reactNpc, guardNpc, dodgeNpc, alarmNpcs, noiseAt, bloodyFace, stabMark, woundNpc } from './npc.js';
@@ -584,6 +585,12 @@ function drinkBoom() {
 let beersInHim = 0, soberTimer = 0;
 function swallow() {
   sfx('drink');
+  if (character === 'comrade') { // the Comrade does not get drunk: it only does him good
+    boomInHand = false;
+    health = Math.min(100, health + 12); showHealth();
+    ruSay(RU_DRINK);
+    return toast('It goes down like water. You feel better, and not the least bit drunk (+12 health).');
+  }
   if (boomInHand) { // a Boom: two of them and he is drunk
     boomInHand = false;
     beersInHim += 1.5;
@@ -845,13 +852,14 @@ function updateDaylight(dt) {
   // The sun's light: nearly white at noon, golden in the afternoon, deep orange as it sets; the moon's is blue.
   sun.color.lerpColors(SKY.light[0], SKY.light[1], bright).lerp(SKY.noon, THREE.MathUtils.smoothstep(height, 0.6, 1) * 0.6).lerp(SKY.duskLight, dusk * 0.85);
   sun.intensity = (0.3 + 2.7 * bright) * (1 - 0.45 * storm) * (1 - 0.2 * dusk);
-  skyLight.intensity = (0.28 + 1.42 * bright) * 0.8; // (a little less than before: the sky's own picture now lights everything as well, see below)
+  const twilight = u.dusk.value * (1 - bright);                        // the sun is down but the sky is still glowing: its light still fills the streets
+  skyLight.intensity = (0.28 + 1.42 * bright) * 0.8 + 0.6 * twilight; // (a little less than before: the sky's own picture now lights everything as well, see below)
   skyLight.color.lerpColors(SKY.shade[0], SKY.shade[1], bright).lerp(SKY.shadeDusk, dusk * 0.6);
   skyLight.groundColor.lerpColors(SKY.bounce[0], SKY.bounce[1], bright);
   daylight.value = 0.14 + 0.86 * bright;
   // The sky lights and is mirrored in everything, and its picture is redrawn as the day goes round.
   setEnvironment(Math.round(hourNow * 2) + ':' + Math.round(storm * 4), u.top.value, u.mid.value, u.horizon.value, skyLight.groundColor, u.sunDir.value, bright);
-  scene.environmentIntensity = (0.1 + 0.4 * bright) * (1 - 0.4 * storm);
+  scene.environmentIntensity = (0.1 + 0.4 * bright + 0.25 * twilight) * (1 - 0.4 * storm);
   bloom.strength = 0.06 + 0.4 * (1 - bright); bloom.threshold = 1.7 - 0.85 * (1 - bright); // (by day almost nothing glows; at night lamps, neon and lit windows do)                                 // lights glow more against the dark
   // Eyes adjust: out of the sun and into a room, or as night comes on, the picture brightens a little, slowly.
   const wantExposure = ceilingAt(player.group.position) < Infinity ? 1.2 : 0.95 + 0.25 * (1 - bright);
@@ -1109,6 +1117,7 @@ function hurtPlayer(amount) {
   hurt = 1;
   bleed();
   showHealth();
+  if (amount > 3 && health > 0) ruSay(RU_HURT, 0.5);
   if (health > 0) return;
   downed = true;
   fadeEl.style.opacity = 1;
@@ -1939,6 +1948,7 @@ chatBox.style.cssText = 'display:none;position:fixed;left:50%;bottom:200px;trans
 document.body.appendChild(chatBox);
 let chatOpen = false, chatWith = null, talkable = null, me = null, phoneTalk = false;
 function openChat(who) {
+  if (who) ruSay(RU_HELLO, 0.7);
   chatOpen = true;
   chatWith = who;
   who.talkTime = 8;
@@ -2616,6 +2626,8 @@ function keepSolid() {
     }
     const count = buildSolids(scene, movers);
     moversKept = movers;
+    if (new URLSearchParams(location.search).get('smooth') !== 'off') { const smoothed = smoothBlocks(scene); if (testView.has('smooth')) console.log(`TEST smooth: ${smoothed} blocks rounded`); } // (hard edges taken off: see smooth.js)
+    findStreetLamps();
     if (testView.get('batch') !== 'off') { weldPlan = planBatches(scene, movers); weldAt = performance.now() + 4000; } // (welded a few seconds from now: see below)
     if (testView.has('solids')) { console.log(`TEST solids: ${count}`); if (testView.get('solids') === 'show') showSolids(scene); }
   }
@@ -2644,11 +2656,144 @@ const clothesShop = createClothesShop(scene, 643.5, -50.9);
 // Snappy's: the burger bar at the end of Brew St, past the arcade and Threads, beside the police car park. Press E at the counter to order.
 const burgerBar = createBurgerBar(scene, 655, -67);
 const wardrobe = Object.assign({ outfit: 'own', outfits: ['own'], owned: [], on: [] }, saved.wear);
+// --- Who he is ---------------------------------------------------------------------------------------------
+// Chosen on the way into the game, after the loading screen. The Gangster is the man as he came. The Comrade is
+// the same man in a long grey-green coat, dark trousers, black boots and a fur hat with a red star.
+const CHARACTERS = [
+  { key: 'gangster', name: 'THE GANGSTER', blurb: 'Miami born. Sharp suit, sharper temper.' },
+  { key: 'comrade', name: 'THE COMRADE', blurb: 'Fresh off the boat from Moscow. Fur hat, long coat, no smile.' },
+];
+const COMRADE_SUIT = { top: 0x5d6354, bottom: 0x33362f, shoes: 0x141414 };
+let character = new URLSearchParams(location.search).get('as') || (() => { try { return localStorage.getItem('gta7-character'); } catch { return null; } })() || 'gangster';
+let furHat = null, fedora = null, picking = false;
+// The Comrade says a word or two of Russian when he hits somebody, is hurt, or starts talking to someone.
+const RU_HIT = ['Davai!', 'Na!', 'Poluchi!', 'Ura!', 'Vot tak!'], RU_HURT = ['Blin!', 'Chyort!', 'Oy!', 'Nichevo...'], RU_HELLO = ['Privet.', 'Zdravstvuyte.', 'Da?', 'Tovarishch!'], RU_DRINK = ['Na zdorovye!', 'Khorosho.', 'Like water.', 'In Moscow, this is breakfast.'];
+let ruSaidAt = -9;
+function ruSay(lines, chance = 1) {
+  if (character !== 'comrade' || Math.random() > chance || gameTime - ruSaidAt < 2.5 || !player.bones) return;
+  ruSaidAt = gameTime;
+  me ??= { group: player.group, self: true };
+  speak(me, any(lines), 2.2);
+}
+// His bottle of vodka: one long pull puts him right back on his feet. It is full again every morning. (Press 9.)
+let vodkaDay = (() => { try { return Number(localStorage.getItem('gta7-vodka-day') ?? -1); } catch { return -1; } })();
+function drinkVodka() {
+  if (character !== 'comrade' || downed || jailed > 0) return;
+  if (vodkaDay === day) return sfx('error'), toast('Your vodka bottle is empty. It will be full again tomorrow.');
+  vodkaDay = day;
+  try { localStorage.setItem('gta7-vodka-day', String(day)); } catch {}
+  health = 100; showHealth(); sfx('drink');
+  ruSay(RU_DRINK);
+  toast('A long pull of vodka. Full health. The bottle is empty until tomorrow.');
+}
+function updateCharacter() {
+  if (!player.bones) return;
+  if (character === 'comrade') {
+    fedora ??= player.group.getObjectByName('Wolf3D_Headwear');
+    if (fedora?.visible) fedora.visible = false;
+    if (myHat?.visible) myHat.visible = false;
+    if (!furHat) { furHat = makeUshanka(); player.bones.head.add(furHat); furHat.traverse((piece) => piece.layers.enable(1)); }
+    furHat.visible = true;
+    if (!updateCharacter.pale) {                                               // clean-shaven, and pale: he has not seen much sun
+      updateCharacter.pale = true;
+      player.group.traverse((part) => {
+        if (!part.isMesh) return;
+        if (/Beard/i.test(part.name)) part.visible = false;
+        else if (/Wolf3D_(Head|Body)$/i.test(part.name)) { part.material = part.material.clone(); part.material.color.setRGB(1.3, 1.42, 1.52); }
+      });
+    }
+  } else if (furHat) furHat.visible = false;
+}
+// The pictures on the two cards.
+function drawPortrait(canvas, who) {
+  const ink = canvas.getContext('2d'), W = canvas.width, H = canvas.height;
+  const oval = (x, y, rx, ry, colour) => { ink.fillStyle = colour; ink.beginPath(); ink.ellipse(x, y, rx, ry, 0, 0, 7); ink.fill(); };
+  const shape = (colour, ...spots) => { ink.fillStyle = colour; ink.beginPath(); spots.forEach(([x, y], i) => (i ? ink.lineTo(x, y) : ink.moveTo(x, y))); ink.fill(); };
+  if (who === 'comrade') {
+    ink.fillStyle = '#c4161c'; ink.fillRect(0, 0, W, H);                                         // the red flag...
+    for (let fold = 0; fold < 5; fold++) { const shade = ink.createLinearGradient(fold * 64 - 20, 0, fold * 64 + 44, 0); shade.addColorStop(0, 'rgba(0,0,0,0)'); shade.addColorStop(0.5, 'rgba(0,0,0,0.16)'); shade.addColorStop(1, 'rgba(0,0,0,0)'); ink.fillStyle = shade; ink.fillRect(0, 0, W, H); }
+    ink.strokeStyle = ink.fillStyle = '#f7c81e'; ink.lineCap = 'round';                          // ...with the hammer and sickle in gold, and a star above them
+    ink.lineWidth = 11; ink.beginPath(); ink.arc(72, 78, 36, -0.5 * Math.PI, 0.75 * Math.PI); ink.stroke();
+    ink.lineWidth = 8; ink.beginPath(); ink.moveTo(46, 104); ink.lineTo(32, 118); ink.stroke();
+    ink.lineWidth = 9; ink.beginPath(); ink.moveTo(104, 118); ink.lineTo(54, 60); ink.stroke();
+    ink.save(); ink.translate(52, 58); ink.rotate(-0.72); ink.fillRect(-18, -8, 36, 15); ink.restore();
+    ink.lineWidth = 3; ink.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 7 : 17; ink.lineTo(72 + Math.cos(a) * r, 22 + Math.sin(a) * r); } ink.closePath(); ink.stroke();
+    shape('#565c4e', [52, H], [64, 232], [96, 206], [164, 206], [196, 232], [208, H]);          // the coat
+    shape('#454a3f', [96, 206], [130, 262], [164, 206], [150, 200], [110, 200]);                 // its collar
+    shape('#2a2d27', [126, 262], [134, 262], [136, H], [124, H]);
+    for (const y of [284, 312]) for (const x of [112, 148]) oval(x, y, 4.5, 4.5, '#d9b24a');     // brass buttons
+    shape('#e3b99a', [116, 180], [144, 180], [146, 212], [114, 212]);                            // neck
+    oval(130, 150, 36, 44, '#e9c2a4');                                                           // face
+    oval(130, 104, 46, 28, '#4a443c'); ink.fillStyle = '#4a443c'; ink.fillRect(84, 100, 92, 26); // the fur hat
+    oval(86, 118, 9, 20, '#38332d'); oval(174, 118, 9, 20, '#38332d'); ink.fillStyle = '#38332d'; ink.fillRect(98, 110, 64, 18);
+    ink.fillStyle = '#c8141e'; ink.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 3.4 : 8; ink.lineTo(130 + Math.cos(a) * r, 119 + Math.sin(a) * r); } ink.fill();
+    ink.fillStyle = '#3a2c22'; ink.fillRect(108, 141, 17, 3.5); ink.fillRect(135, 141, 17, 3.5); // heavy brows
+    oval(117, 151, 3.6, 2.8, '#2a3a4a'); oval(143, 151, 3.6, 2.8, '#2a3a4a');
+    shape('#d3a788', [128, 156], [124, 172], [134, 172]);
+    ink.strokeStyle = '#7a4a3c'; ink.lineWidth = 2.6; ink.beginPath(); ink.moveTo(118, 183); ink.lineTo(142, 183); ink.stroke();
+  } else {
+    const sky = ink.createLinearGradient(0, 0, 0, H); sky.addColorStop(0, '#2a1a5a'); sky.addColorStop(0.5, '#e0562a'); sky.addColorStop(0.74, '#ffc23a'); sky.addColorStop(0.75, '#0f4a5a'); sky.addColorStop(1, '#082a3a');
+    ink.fillStyle = sky; ink.fillRect(0, 0, W, H);                                               // a Miami sunset...
+    oval(196, 240, 30, 30, '#ffe9a0');
+    ink.strokeStyle = '#120a1e'; ink.lineWidth = 6; ink.beginPath(); ink.moveTo(34, H); ink.quadraticCurveTo(30, 180, 46, 96); ink.stroke(); // ...and a palm
+    ink.lineWidth = 5; for (const [dx, dy] of [[-40, 6], [-30, -22], [0, -34], [32, -20], [40, 10]]) { ink.beginPath(); ink.moveTo(46, 96); ink.quadraticCurveTo(46 + dx * 0.5, 96 + dy - 12, 46 + dx, 96 + dy + 14); ink.stroke(); }
+    shape('#c98f6a', [52, H], [64, 232], [96, 206], [164, 206], [196, 232], [208, H]);          // the tan suit
+    shape('#f4f0e6', [108, 204], [152, 204], [140, 290], [120, 290]);                            // shirt
+    shape('#5a2f7a', [112, 232], [148, 232], [144, H], [116, H]);                                // the waistcoat
+    shape('#b07a58', [96, 206], [112, 204], [124, 280], [106, 250]); shape('#b07a58', [164, 206], [148, 204], [136, 280], [154, 250]); // lapels
+    shape('#1c1d1f', [130, 208], [118, 200], [118, 216]); shape('#1c1d1f', [130, 208], [142, 200], [142, 216]); // bow tie
+    oval(100, 246, 6, 6, '#c8141e');                                                             // the flower in his buttonhole
+    shape('#b98a66', [116, 180], [144, 180], [146, 208], [114, 208]);
+    oval(130, 152, 34, 42, '#c99a74');
+    oval(130, 118, 60, 9, '#2c3024'); oval(130, 100, 36, 24, '#33382a'); ink.fillStyle = '#33382a'; ink.fillRect(95, 98, 70, 18); ink.fillStyle = '#17181a'; ink.fillRect(95, 108, 70, 8); // the hat
+    ink.fillStyle = '#2a1c14'; ink.fillRect(110, 143, 15, 3); ink.fillRect(135, 143, 15, 3);
+    oval(118, 152, 3.4, 2.6, '#1c1410'); oval(142, 152, 3.4, 2.6, '#1c1410');
+    shape('#b08460', [128, 156], [124, 171], [134, 171]);
+    ink.fillStyle = '#2a1c14'; ink.fillRect(116, 176, 28, 5);                                    // moustache
+    ink.strokeStyle = '#6a3a2c'; ink.lineWidth = 2.4; ink.beginPath(); ink.arc(130, 180, 11, 0.25 * Math.PI, 0.75 * Math.PI); ink.stroke();
+  }
+}
+function pickCharacter() {
+  picking = true;
+  document.exitPointerLock?.();
+  const screen = document.createElement('div');
+  screen.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;background:radial-gradient(circle at 50% 40%,rgba(34,20,60,0.93),rgba(6,4,14,0.97));font:16px system-ui,sans-serif;color:#f3e9d2';
+  screen.innerHTML = '<div style="font:italic 900 46px Impact,\'Arial Black\',sans-serif;letter-spacing:0.04em;color:#ffd23a;text-shadow:0 3px 0 #0b0718">CHOOSE YOUR CHARACTER</div>';
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex;gap:34px;flex-wrap:wrap;justify-content:center';
+  const done = (key) => {
+    character = key;
+    try { localStorage.setItem('gta7-character', key); } catch {}
+    applyWardrobe();
+    window.removeEventListener('keydown', keys, true);
+    screen.remove();
+    picking = false;
+    sfx('buy');
+    toast(key === 'comrade' ? 'Welcome to Miami, Comrade. 7: your old army rifle. 9: your vodka (full health, once a day). Drink never makes you drunk.' : 'Welcome back to Miami, boss.');
+  };
+  const keys = (e) => { e.stopPropagation(); e.preventDefault(); const one = CHARACTERS[['Digit1', 'Digit2'].indexOf(e.code)]; if (one) done(one.key); else if (e.code === 'Enter') done(character); };
+  CHARACTERS.forEach((one, i) => {
+    const card = document.createElement('div'), picture = document.createElement('canvas'), mine = one.key === character;
+    picture.width = 260; picture.height = 340;
+    picture.style.cssText = 'display:block;width:260px;height:340px;border-radius:8px';
+    drawPortrait(picture, one.key);
+    card.style.cssText = `cursor:pointer;width:260px;padding:12px;border-radius:14px;background:rgba(20,24,18,0.9);border:3px solid ${mine ? '#ffd23a' : 'rgba(243,230,192,0.35)'};text-align:center;transition:transform 0.12s`;
+    card.onmouseenter = () => { card.style.transform = 'scale(1.04)'; }; card.onmouseleave = () => { card.style.transform = ''; };
+    card.append(picture);
+    card.insertAdjacentHTML('beforeend', `<div style="font:900 24px Impact,'Arial Black',sans-serif;letter-spacing:0.06em;margin-top:10px">${one.name}</div><div style="opacity:0.85;margin:4px 0 8px;min-height:40px">${one.blurb}</div><div style="font-weight:bold;color:#7ff0f0">Click, or press ${i + 1}${mine ? ' · last played' : ''}</div>`);
+    card.onclick = (e) => { e.stopPropagation(); done(one.key); };
+    row.append(card);
+  });
+  screen.append(row);
+  for (const kind of ['mousedown', 'mouseup', 'click', 'wheel']) screen.addEventListener(kind, (e) => e.stopPropagation());
+  window.addEventListener('keydown', keys, true);
+  document.body.append(screen);
+}
 const worn = {}; // the accessories he has on: key -> the thing itself
 let wearOpen = false, wearPage = 0, wearReady = false, wearNote = '';
 const atThreads = () => !driving && !boating && !trip && jailed <= 0 && near(clothesShop.counter.x, clothesShop.counter.z, 1.7) && player.group.position.y < 2;
 function applyWardrobe() {
-  dyeSuit(player.group, OUTFITS.find((one) => one.key === wardrobe.outfit));
+  dyeSuit(player.group, wardrobe.outfit === 'own' && character === 'comrade' ? COMRADE_SUIT : OUTFITS.find((one) => one.key === wardrobe.outfit));
   for (const item of ACCESSORIES) {
     const want = wardrobe.on.includes(item.key);
     if (want && !worn[item.key]) {
@@ -2959,6 +3104,7 @@ Object.assign(TILLS, {
 const boomDrink = { key: 'boom', name: 'Boom', price: 2, amount: 1, blurb: 'A bottle for your bag. Press 8 to drink one: TWO make you drunk' };
 // The bar at Mirage. Beer goes in his bag; a rum or a martini is drunk there at the bar.
 const barDrink = (strength, words) => () => {
+  if (character === 'comrade') { sfx('drink'); health = Math.min(100, health + 12); showHealth(); ruSay(RU_DRINK); return toast(words + ' It does nothing to you but good (+12 health).'); }
   beersInHim += strength; soberTimer = 60; sfx('drink');
   if (beersInHim >= 3) { tipsy = Math.min(90, tipsy + 30); toast(words + ' That has done it: you are drunk.'); } else toast(words);
 };
@@ -4719,14 +4865,15 @@ function updateArmy(dt) {
   for (const guard of guards) if (guard.flash) guard.flash.visible = guard.flashFor > 0 && (guard.flashFor -= dt) > 0;
   if (jailed > 0 || downed || trip) { armyAlert = 0; return; }
   if (armyPass) { if (wanted > 0) armyPass = false; else { armyAlert = 0; return; } }                  // waved through (until he gets into trouble)
-  const onRoad = Math.abs(here.x - FORT.gateX) < 34 && here.z < -112 && here.z > FORT.north, inside = here.x > FORT.west && here.x < FORT.east && here.z > FORT.south && here.z < FORT.north && here.y < 40;
-  const past = inside || (onRoad && here.z < army.checkpointZ - 3);
+  const wary = character === 'comrade' ? 12 : 0;                                                       // (they stop the Comrade sooner, and shoot sooner)
+  const onRoad = Math.abs(here.x - FORT.gateX) < 34 && here.z < -112 + wary && here.z > FORT.north, inside = here.x > FORT.west && here.x < FORT.east && here.z > FORT.south && here.z < FORT.north && here.y < 40;
+  const past = inside || (onRoad && here.z < army.checkpointZ - 3 + wary);
   // Coming down the road: the warning.
   if (onRoad && !past && armyAlert <= 0 && gameTime - armyWarned > 4.5 && guards.length) {
     if (gameTime - armyWarned > 20) sfx('megaphone');
     armyWarned = gameTime;
     const nearest = guards.reduce((best, one) => (Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z) < Math.hypot(best.group.position.x - here.x, best.group.position.z - here.z) ? one : best));
-    speak(nearest, any(['STOP! Army checkpoint. What is the code?', 'HALT! What is the code?', 'That is far enough! What is the code?', 'STOP right there! Code, or turn round!']), 4);
+    speak(nearest, any(character === 'comrade' ? ['STOP! You, in the fur hat! Not one step closer. What is the code?', 'HALT! We are watching you, Ivan. Code. Now.', 'That is far enough, Comrade! Code, or turn round!'] : ['STOP! Army checkpoint. What is the code?', 'HALT! What is the code?', 'That is far enough! What is the code?', 'STOP right there! Code, or turn round!']), 4);
   }
   // Past the checkpoint, or inside the wire: they shoot, and it is a crime.
   if (past && guards.length) {
@@ -5525,7 +5672,9 @@ window.addEventListener('keydown', (e) => {
     else if (!shopOpen && e.code === 'Digit8') drinkBoom();
     else if (pick && shopOpen) buy(pick);                                       // buying at Big Al's counter
     else if (pick && owned.has(pick)) { setWeapon(gun, pick); gun.equipped = true; } // switching between guns he owns
+    else if (e.code === 'Digit7' && character === 'comrade') { setWeapon(gun, 'rifle'); gun.equipped = true; toast('Your old army rifle. One shot at a time, and one is enough.'); }
     else if (e.code === 'Digit7') { setWeapon(gun, 'camo'); gun.equipped = true; toast('Your camo assault rifle. Ten rounds a burst, and nobody gets up again.'); }
+    else if (!shopOpen && e.code === 'Digit9') drinkVodka();
     if (e.code === 'KeyK') toggleKnife(); // draw or put away the knife
     if (e.code === 'KeyM') toggleMap(gameMap);
     if (e.code === 'KeyP') setPhone(!phoneOpen);
@@ -5638,6 +5787,60 @@ const lookAt = new THREE.Vector3(), camToLook = new THREE.Vector3();
 // --- Soft shadows on the ground -----------------------------------------------------------------------
 // Under every person and every car there is a soft dark patch, the way there is in real light even when the sun
 // is not casting a sharp shadow. It is what makes them look as if they are standing on the ground.
+// --- Street lamps at night ---------------------------------------------------------------------------
+// Every lamp out of doors comes on at dusk: a pool of warm light on the ground under it, a soft halo round the
+// lamp itself, and (for the two or three nearest him) real light that falls on people, cars and walls.
+const streetLamps = { spots: [], pools: null, halos: null, lights: [], tick: 0 };
+function findStreetLamps() {
+  const at = new THREE.Vector3();
+  scene.updateMatrixWorld(true);
+  scene.traverse((part) => {
+    if (!part.isMesh || !part.material?.isMeshBasicMaterial || part.material.map || part.material.color.getHex() !== 0xfff3cf) return;
+    part.getWorldPosition(at);
+    if (ceilingAt(at) < Infinity) return;                                    // (a lamp indoors is somebody else's business)
+    const ground = floorAt({ x: at.x, y: at.y - 2.5, z: at.z });
+    if (at.y - ground < 2 || at.y - ground > 9) return;
+    streetLamps.spots.push({ x: at.x, y: at.y, z: at.z, ground, head: part });
+  });
+  const spots = streetLamps.spots, canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ink = canvas.getContext('2d'), fade = ink.createRadialGradient(64, 64, 0, 64, 64, 64);
+  fade.addColorStop(0, 'rgba(255,255,255,1)'); fade.addColorStop(0.18, 'rgba(255,255,255,0.72)'); fade.addColorStop(0.5, 'rgba(255,255,255,0.24)'); fade.addColorStop(1, 'rgba(255,255,255,0)');
+  ink.fillStyle = fade; ink.fillRect(0, 0, 128, 128);
+  const glow = new THREE.CanvasTexture(canvas);
+  const pools = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: glow, color: 0xffc080, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }), Math.max(1, spots.length));
+  const place = new THREE.Matrix4(), points = [];
+  spots.forEach((spot, i) => { const wide = 2.6 * (spot.y - spot.ground) + 3; pools.setMatrixAt(i, place.makeScale(wide, 1, wide).setPosition(spot.x, spot.ground + 0.2, spot.z)); points.push(spot.x, spot.y - 0.1, spot.z); });
+  pools.count = spots.length;
+  pools.frustumCulled = false; pools.renderOrder = 2; pools.visible = false; pools.userData.everywhere = true;
+  const cloud = new THREE.BufferGeometry();
+  cloud.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  const halos = new THREE.Points(cloud, new THREE.PointsMaterial({ map: glow, color: 0xffc27a, size: 3.4, sizeAttenuation: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+  halos.frustumCulled = false; halos.visible = false; halos.userData.everywhere = true;
+  scene.add(pools, halos);
+  streetLamps.pools = pools; streetLamps.halos = halos;
+  for (let i = 0; i < 3; i++) { const light = new THREE.PointLight(0xffc88a, 0, 26, 1.7); light.userData.everywhere = true; scene.add(light); streetLamps.lights.push(light); }
+  if (testView.has('lamps')) console.log(`TEST lamps: ${spots.length} found`);
+}
+function updateStreetLamps() {
+  if (!streetLamps.pools) return;
+  const night = 1 - (daylight.value - 0.14) / 0.86, on = THREE.MathUtils.smoothstep(night, 0.45, 0.8) * (1 - 0.6 * storm);
+  streetLamps.pools.visible = streetLamps.halos.visible = on > 0.01;
+  streetLamps.pools.material.opacity = 0.2 * on;
+  streetLamps.halos.material.opacity = 0.75 * on;
+  if (streetLamps.tick++ % 12 === 0) {                                        // the real light moves to whichever lamps are nearest him
+    const here = player.group.position;
+    for (const spot of streetLamps.spots) spot.far = Math.hypot(spot.x - here.x, spot.z - here.z) + Math.abs(spot.y - here.y - 5) * 2;
+    streetLamps.near = [...streetLamps.spots].sort((a, b) => a.far - b.far).slice(0, 3);
+  }
+  streetLamps.lights.forEach((light, i) => {
+    const spot = streetLamps.near?.[i];
+    if (!spot || on <= 0.01) { light.intensity = 0; return; }
+    const here = player.group.position, far = Math.hypot(spot.x - here.x, spot.z - here.z);
+    light.position.set(spot.x, spot.y - 0.45, spot.z);
+    light.intensity = 46 * on * (1 - THREE.MathUtils.smoothstep(far, 26, 44));  // (faded right out before it is handed on to another lamp)
+  });
+}
 const blobs = (() => {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 64;
@@ -5749,6 +5952,8 @@ function updateCamera() {
   camera.lookAt(lookAt);
   holdCamera(p);
   updateBlobs();
+  updateStreetLamps();
+  updateCharacter();
   if (testView.get('cells') !== 'off') { camera.updateMatrixWorld(); updateCells(camera); } // (whatever is out of view is put away: see batch.js)
 }
 
@@ -5922,7 +6127,7 @@ if (lizardInReach) { killIguana(lizardInReach); playStrike('punch'); }
       const blocked = !!target && !knifeOut && guardNpc(target);                         // they got their arms up: most of it is lost
       if (target && !testView.has('sim')) hitStop = blocked ? 0.03 : blow.stop;
       if (target) {
-        const knockedOut = hitNpc(target, at, ringBlow(target, (knifeOut ? 75 : blow.damage * FIST) * (blocked ? 0.25 : 1) * (1 + 0.15 * stats.strength) * (ill.arm ? 0.4 : 1)), punchHand === 'hook' ? 'side' : 'back'); // Strength: harder punches (and stabs)
+        ruSay(RU_HIT, 0.45); const knockedOut = hitNpc(target, at, ringBlow(target, (knifeOut ? 75 : blow.damage * FIST) * (blocked ? 0.25 : 1) * (1 + 0.15 * stats.strength) * (ill.arm ? 0.4 : 1)), punchHand === 'hook' ? 'side' : 'back'); // Strength: harder punches (and stabs)
         if (!knockedOut && !blocked) reactNpc(target, at, punchHand === 'hook' ? 'side' : 'head', punchHand === 'left' ? 0.7 : 1.1);
         if (knifeOut) { // a stab draws blood
           stabMark(target, at);
@@ -6484,5 +6689,5 @@ renderer.setAnimationLoop(() => {
     }
   }
   composer.render();
-  if (!loadedUp && player.bones && !testView.has('loading')) { loadedUp = true; const veil = document.getElementById('loading'); if (veil) { veil.classList.add('done'); setTimeout(() => veil.remove(), 1200); } } // the first real picture is up: away with the loading screen
+  if (!loadedUp && player.bones && !testView.has('loading')) { loadedUp = true; const veil = document.getElementById('loading'); if (veil) { veil.classList.add('done'); setTimeout(() => veil.remove(), 1200); } if (!location.search || testView.has('pick')) pickCharacter(); } // the first real picture is up: away with the loading screen
 });
