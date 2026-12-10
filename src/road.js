@@ -31,12 +31,23 @@ const pavingKit = {};
 export function pavingMaterial(upright = false) {
   if (pavingKit[upright]) return pavingKit[upright];
   const W = 1024, H = 256, S = W / 8, slabs = [];
-  for (let row = 0; row < 2; row++) for (let col = -1; col < 8; col++) slabs.push({ x: col * S + (row ? S / 2 : 0), y: row * S, light: [128, 142, 150, 158, 166, 174, 184, 196][(Math.random() * 8) | 0] + Math.random() * 8, warm: Math.random() * 6 - 3, fresh: Math.random() < 0.06, crack: Math.random() < 0.12, stain: Math.random() < 0.22, sunk: Math.random() < 0.07, seed: Math.random() * 1000 }); // (eight greys, from charcoal to pale)
+  for (let row = 0; row < 2; row++) for (let col = -1; col < 8; col++) slabs.push({ x: col * S + (row ? S / 2 : 0), y: row * S, light: [128, 142, 150, 158, 166, 174, 184, 196][(Math.random() * 8) | 0] + Math.random() * 8, warm: Math.random() * 6 - 3, fresh: Math.random() < 0.06, crack: Math.random() < 0.16, stain: Math.random() < 0.22, sunk: Math.random() < 0.09, seed: Math.random() * 1000,
+    level: 0.7 + Math.random() * 0.3, lean: Math.random() < 0.3 ? 0.13 : 0.04, way: Math.random() * 6.28,          // no two slabs lie quite level: each sits a shade higher or lower, and some have tipped
+    chip: Math.random() < 0.1 ? (Math.random() * 4) | 0 : -1, chipSize: 9 + Math.random() * 10,                        // a corner knocked off
+    dirt: Math.random() < 0.28 ? (Math.random() * 4) | 0 : -1 });                                                     // a little dirt settled in one corner (only a little)
+  for (const slab of slabs) if (slab.crack) { // where each crack runs (so that it is drawn the same in the picture and in the relief)
+    let cx = slab.x + 4 + Math.random() * 30, cy = slab.y + 4;
+    slab.path = [[cx, cy]];
+    while (cy < slab.y + S - 6) { cx += Math.random() * 26 - 9; cy += 8 + Math.random() * 14; slab.path.push([Math.min(slab.x + S - 4, Math.max(slab.x + 4, cx)), Math.min(slab.y + S - 4, cy)]); }
+  }
+  const grey = (v) => { const g = Math.max(0, Math.min(255, v)) | 0; return `rgb(${g},${g},${g})`; };
+  const cracked = (ctx, slab) => { ctx.beginPath(); slab.path.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py))); ctx.stroke(); };
+  const chipped = (ctx, slab) => { const right = slab.chip % 2, low = slab.chip > 1, px = slab.x + (right ? S - 2 : 2), py = slab.y + (low ? S - 2 : 2), c = slab.chipSize; ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + (right ? -c : c), py); ctx.lineTo(px, py + (low ? -c * 0.8 : c * 0.8)); ctx.fill(); }; // (eight greys, from charcoal to pale)
   const lay = (relief) => (ctx) => {
-    ctx.fillStyle = relief ? '#000' : '#34322f'; ctx.fillRect(0, 0, W, H);                             // the joints: whatever shows between the slabs
+    ctx.fillStyle = relief ? '#000' : '#292725'; ctx.fillRect(0, 0, W, H);                             // the joints: whatever shows between the slabs
     for (const slab of slabs) {
       const { x, y } = slab, tone = slab.fresh ? slab.light + 22 : slab.light;
-      ctx.fillStyle = relief ? (slab.sunk ? '#9a9a9a' : '#d8d8d8') : `rgb(${tone + slab.warm},${tone},${tone + 2 - slab.warm})`;
+      ctx.fillStyle = relief ? grey((slab.sunk ? 0.55 : slab.level) * 200) : `rgb(${tone + slab.warm},${tone},${tone + 2 - slab.warm})`;
       ctx.fillRect(x + 2, y + 2, S - 4, S - 4);
       if (!relief) { // concrete, not a flat grey: cloudy where it was trowelled, flecked with the stones in the mix, and darker round the edges where the dirt settles
         ctx.save(); ctx.beginPath(); ctx.rect(x + 2, y + 2, S - 4, S - 4); ctx.clip();
@@ -45,11 +56,21 @@ export function pavingMaterial(upright = false) {
         const rim = ctx.createRadialGradient(x + S / 2, y + S / 2, S * 0.36, x + S / 2, y + S / 2, S * 0.74); rim.addColorStop(0, 'rgba(0,0,0,0)'); rim.addColorStop(1, 'rgba(20,18,16,0.2)'); ctx.fillStyle = rim; ctx.fillRect(x, y, S, S);
         ctx.restore();
       }
-      if (relief) { ctx.fillStyle = '#fff'; ctx.fillRect(x + 6, y + 6, S - 12, S - 12); continue; }      // (each slab's edges are a little rounded off)
+      if (relief) {                                                                                      // (each slab's edges are a little rounded off, and its top leans a little one way)
+        const base = (slab.sunk ? 0.55 : slab.level) * 255, lean = slab.lean * 255, dx = Math.cos(slab.way) * S / 2, dy = Math.sin(slab.way) * S / 2, slope = ctx.createLinearGradient(x + S / 2 - dx, y + S / 2 - dy, x + S / 2 + dx, y + S / 2 + dy);
+        slope.addColorStop(0, grey(base - lean)); slope.addColorStop(1, grey(base + lean));
+        ctx.fillStyle = slope; ctx.fillRect(x + 6, y + 6, S - 12, S - 12);
+        ctx.strokeStyle = ctx.fillStyle = '#000'; ctx.lineWidth = 2.2;
+        if (slab.crack) cracked(ctx, slab);
+        if (slab.chip >= 0) chipped(ctx, slab);
+        continue;
+      }
       ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fillRect(x + 2, y + 2, S - 4, 2); ctx.fillRect(x + 2, y + 2, 2, S - 4);
       ctx.fillStyle = 'rgba(0,0,0,0.13)'; ctx.fillRect(x + 2, y + S - 4, S - 4, 2); ctx.fillRect(x + S - 4, y + 2, 2, S - 4);
       if (slab.stain) { const sx = x + 20 + Math.random() * (S - 40), sy = y + 20 + Math.random() * (S - 40), r = 12 + Math.random() * 26, blot = ctx.createRadialGradient(sx, sy, 0, sx, sy, r); blot.addColorStop(0, 'rgba(50,44,36,0.3)'); blot.addColorStop(1, 'rgba(50,44,36,0)'); ctx.fillStyle = blot; ctx.fillRect(x + 2, y + 2, S - 4, S - 4); }
-      if (slab.crack) { ctx.strokeStyle = 'rgba(40,36,30,0.7)'; ctx.lineWidth = 1.2; ctx.beginPath(); let cx = x + 4 + Math.random() * 30, cy = y + 4; ctx.moveTo(cx, cy); while (cy < y + S - 6) { cx += Math.random() * 26 - 9; cy += 8 + Math.random() * 14; ctx.lineTo(Math.min(x + S - 4, Math.max(x + 4, cx)), Math.min(y + S - 4, cy)); } ctx.stroke(); }
+      if (slab.crack) { ctx.strokeStyle = 'rgba(40,36,30,0.75)'; ctx.lineWidth = 1.4; cracked(ctx, slab); ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 0.8; ctx.save(); ctx.translate(1.3, 0.6); cracked(ctx, slab); ctx.restore(); } // (with a pale lip along one side of it)
+      if (slab.chip >= 0) { ctx.fillStyle = 'rgba(34,31,28,0.8)'; chipped(ctx, slab); }
+      if (slab.dirt >= 0) { const cx = x + (slab.dirt % 2 ? S - 4 : 4), cy = y + (slab.dirt > 1 ? S - 4 : 4), settle = ctx.createRadialGradient(cx, cy, 0, cx, cy, S * 0.5); settle.addColorStop(0, 'rgba(46,40,32,0.2)'); settle.addColorStop(1, 'rgba(46,40,32,0)'); ctx.fillStyle = settle; ctx.fillRect(x + 2, y + 2, S - 4, S - 4); }
     }
     if (!relief) { for (let i = 0; i < 30; i++) { const slab = slabs[(Math.random() * slabs.length) | 0], along = Math.random() < 0.5; ctx.fillStyle = 'rgba(70,96,50,0.5)'; ctx.fillRect(slab.x + (along ? Math.random() * S : 0), slab.y + (along ? 0 : Math.random() * S), along ? 8 + Math.random() * 22 : 2.5, along ? 2.5 : 8 + Math.random() * 22); } // moss, here and there in the joints
       for (let i = 0; i < 9000; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},0.05)`; ctx.fillRect(Math.random() * W, Math.random() * H, 1.5, 1.5); } for (let i = 0; i < 26; i++) { ctx.fillStyle = 'rgba(40,38,34,0.5)'; ctx.beginPath(); ctx.arc(Math.random() * W, Math.random() * H, 1.5 + Math.random() * 2, 0, 7); ctx.fill(); } } // grit, and old chewing gum
@@ -63,17 +84,27 @@ export function pavingMaterial(upright = false) {
 const kerbKit = {};
 export function kerbMaterial(upright = false) {
   if (kerbKit[upright]) return kerbKit[upright];
-  const W = 512, H = 64, S = W / 4, tones = Array.from({ length: 4 }, () => 196 + Math.random() * 20);
+  const W = 512, H = 64, S = W / 4, tones = Array.from({ length: 4 }, () => 190 + Math.random() * 26),
+    stones = tones.map((tone, n) => ({ high: 0.82 + Math.random() * 0.18,                                               // each stone has settled to its own height
+      chips: Array.from({ length: (Math.random() * 3) | 0 }, () => [n * S + 8 + Math.random() * (S - 30), 6 + Math.random() * 12, 4 + Math.random() * 7]), // bites out of the top edge, where wheels have struck it
+      split: Math.random() < 0.3 ? n * S + 20 + Math.random() * (S - 40) : -1,                                         // one that has cracked right through
+      scuffs: Array.from({ length: 1 + ((Math.random() * 3) | 0) }, () => [n * S + 8 + Math.random() * (S - 50), 2 + Math.random() * 10, 16 + Math.random() * 26, 2 + Math.random() * 5]) })),
+    bitten = (ctx, [cx, cw, ch]) => { ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx + cw * 0.3, ch); ctx.lineTo(cx + cw * 0.75, ch * 0.7); ctx.lineTo(cx + cw, 0); ctx.fill(); },
+    riven = (ctx, at) => { ctx.beginPath(); ctx.moveTo(at, 0); ctx.lineTo(at + 3, H * 0.3); ctx.lineTo(at - 2, H * 0.6); ctx.lineTo(at + 2, H); ctx.stroke(); };
   const lay = (relief) => (ctx) => {
     ctx.fillStyle = relief ? '#000' : '#3f3a33'; ctx.fillRect(0, 0, W, H);
     tones.forEach((tone, n) => {
-      ctx.fillStyle = relief ? '#fff' : `rgb(${tone + 4},${tone},${tone - 10})`;
+      const stone = stones[n], level = (stone.high * 255) | 0;
+      ctx.fillStyle = relief ? `rgb(${level},${level},${level})` : `rgb(${tone + 4},${tone},${tone - 10})`;
       ctx.fillRect(n * S + 2, 0, S - 4, H);
-      if (relief) return;
+      if (relief) { ctx.fillStyle = ctx.strokeStyle = '#000'; ctx.lineWidth = 2; stone.chips.forEach((chip) => bitten(ctx, chip)); if (stone.split >= 0) riven(ctx, stone.split); return; }
       const grime = ctx.createLinearGradient(0, H * 0.35, 0, H); grime.addColorStop(0, 'rgba(40,36,30,0)'); grime.addColorStop(1, 'rgba(40,36,30,0.45)');
       ctx.fillStyle = grime; ctx.fillRect(n * S + 2, 0, S - 4, H);
       ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.fillRect(n * S + 2, 0, S - 4, 5);
-      if (Math.random() < 0.5) { ctx.fillStyle = 'rgba(30,28,26,0.5)'; ctx.fillRect(n * S + 10 + Math.random() * (S - 50), 3, 18 + Math.random() * 20, 3 + Math.random() * 5); } // a scuff from a tyre
+      for (const [sx, sy, sw, sh] of stone.scuffs) { ctx.fillStyle = 'rgba(30,28,26,0.42)'; ctx.fillRect(sx, sy, sw, sh); }                                         // black scuffs from tyres
+      ctx.fillStyle = 'rgba(52,47,41,0.9)'; stone.chips.forEach((chip) => bitten(ctx, chip));                                                                         // the chips, showing the rough grey inside
+      if (stone.split >= 0) { ctx.strokeStyle = 'rgba(40,36,30,0.8)'; ctx.lineWidth = 1.5; riven(ctx, stone.split); }
+      for (let pit = 0; pit < 14; pit++) { ctx.fillStyle = 'rgba(60,54,46,0.35)'; ctx.fillRect(n * S + 4 + Math.random() * (S - 8), Math.random() * H, 2 + Math.random() * 2.5, 1.5 + Math.random() * 2); } // pitted with age
     });
     if (!relief) for (let i = 0; i < 2500; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},0.06)`; ctx.fillRect(Math.random() * W, Math.random() * H, 1.5, 1.5); }
   };

@@ -989,7 +989,7 @@ export function reactNpc(npc, fromPosition, where = 'head', power = 1) {
 // --- What people notice -----------------------------------------------------------------------------------------
 // Nobody sees through a wall, or out of the back of their head. Somebody sees a thing if it is near enough, more or
 // less in front of them (people take in a little over half of what is round them), and nothing solid is in between.
-let clock = 0; // seconds the people have been going: for remembering how long ago something was
+let clock = 0, tick = 0; // seconds the people have been going: for remembering how long ago something was
 const eyeAt = new THREE.Vector3(), gaze = new THREE.Vector3();
 const ordinary = (npc) => !npc.away && npc.state !== 'dead' && !npc.gang && !npc.duo && !npc.officer && npc.fighter === undefined;
 const weakness = (npc) => Math.min(1, Math.max(0, 1 - npc.health / (npc.maxHealth ?? HEALTH))); // 0 fresh .. 1 about to drop
@@ -1365,6 +1365,7 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
   const view = npcs.view || { x: playerPosition.x, z: playerPosition.z, cx: playerPosition.x, cz: playerPosition.z, fx: 0, fz: 0 };
   npcs.quiet = (npcs.quiet || 0) - dt; // a pause between passers-by speaking
   clock += dt;
+  tick++;
   view.stormy = !!npcs.stormy;          // a hurricane: people get off the streets
   view.drawn = 0;
   for (const npc of npcs) if (npc.stream && !npc.away && npc.group.visible) view.drawn++; // how many of the crowd are on screen
@@ -1421,6 +1422,7 @@ export function updateNpcs(npcs, playerPosition, dt, onStrike, police, gangs) {
     cop.actions.Idle.setEffectiveWeight(Math.max(0, 1 - cop.pace));
     cop.actions.Walk.setEffectiveWeight(cop.pace <= 1 ? cop.pace : 2 - cop.pace);
     cop.actions.Run.setEffectiveWeight(Math.max(0, cop.pace - 1));
+    if (!cop.group.visible) continue; /* out of sight: no need to animate him */
     cop.mixer.update(dt);
     if (cop.face && cop.state !== 'dead') liveFace(cop, dt, speeches.some((speech) => speech.who === cop));
   }
@@ -2013,24 +2015,31 @@ if (!stunned) npc.strikeTime += dt / STRIKE_TIME * (npc.quick || 1) * (npc.tempo
     // Undo last frame's arm swing before animating (the animation system only
     // rewrites a bone when its animated value changes), then remember the clean pose.
     if (!npc.group.visible) continue; // out of sight: no need to animate them
+    // Far down the street nobody can tell whether somebody moves thirty times a second or sixty: people a long way off
+    // (who are only strolling or standing) are animated every other picture, and the very distant ones every fourth.
+    npc.owed = (npc.owed || 0) + dt;
+    const every = npc.state !== 'idle' && npc.state !== 'walk' ? 1 : playerDistance > 95 ? 4 : playerDistance > 42 ? 2 : 1;
+    if (every > 1 && (tick + (npc.slot ??= (Math.random() * 4) | 0)) % every) continue;
+    const step = npc.owed;
+    npc.owed = 0;
     for (const { bone, rotation } of npc.clean) bone.quaternion.copy(rotation);
-    npc.mixer.update(dt * (npc.state === 'walk' ? Math.max(0.55, Math.min(1.4, going / WALK_SPEED)) : 1)); // their legs keep time with the ground they cover
+    npc.mixer.update(step * (npc.state === 'walk' ? Math.max(0.55, Math.min(1.4, going / WALK_SPEED)) : 1)); // their legs keep time with the ground they cover
     for (const entry of npc.clean) entry.rotation.copy(entry.bone.quaternion);
     if (npc.state === 'strike') poseStrike(npc, playerPosition, Math.min(1, npc.strikeTime));
-    if (npc.react && npc.cb) poseReact(npc, dt);
-    if (npc.block > 0 && npc.cb) poseBlock(npc, dt);
-    if (npc.dodge > 0 && npc.cb) poseDodge(npc, dt);
+    if (npc.react && npc.cb) poseReact(npc, step);
+    if (npc.block > 0 && npc.cb) poseBlock(npc, step);
+    if (npc.dodge > 0 && npc.cb) poseDodge(npc, step);
     const talking = speeches.some((speech) => speech.who === npc);
-    if (npc.cb && npc.state !== 'strike') { poseLook(npc, dt, playerPosition); poseTalk(npc, dt, talking); }
-    if (npc.cb) poseHurt(npc, dt);
-    if (npc.calling > 0 && npc.cb) poseCall(npc, dt);
-    if (npc.nose > 0 && npc.cb && npc.state !== 'dead') poseNose(npc, dt);
+    if (npc.cb && npc.state !== 'strike') { poseLook(npc, step, playerPosition); poseTalk(npc, step, talking); }
+    if (npc.cb) poseHurt(npc, step);
+    if (npc.calling > 0 && npc.cb) poseCall(npc, step);
+    if (npc.nose > 0 && npc.cb && npc.state !== 'dead') poseNose(npc, step);
     if (npc.gang && npc.aiming) poseAim(npc, playerPosition);
     if (npc.state === 'mug') poseAim(npc, playerPosition); // the knife, held out at him
     if (npc.choke > 0.01) poseChoked(npc, npc.choke, (npc.chokeTime || 0) / CHOKE_TIME);
-    if (npc.parts) fidget(npc, dt);
-    if (npc.hair) swayHair(npc, dt, going);
-    if (npc.face) liveFace(npc, dt, talking, playerDistance < 25);
+    if (npc.parts) fidget(npc, step);
+    if (npc.hair) swayHair(npc, step, going);
+    if (npc.face) liveFace(npc, step, talking, playerDistance < 25);
   }
 }
 

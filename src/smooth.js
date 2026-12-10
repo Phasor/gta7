@@ -35,10 +35,11 @@ function rounded(w, h, d, r) {
   return shape;
 }
 
-export function smoothBlocks(scene) {
+export function smoothBlocks(scene, leave = new Set()) {
   let count = 0;
+  const kept = (part) => { for (let one = part; one; one = one.parent) if (leave.has(one)) return true; return false; }; /* cars and other vehicles keep the shape they were built with */
   scene.traverse((part) => {
-    if (!part.isMesh || part.isSkinnedMesh || Array.isArray(part.material) || part.userData.sharp || part.geometry?.type !== 'BoxGeometry') return;
+    if (!part.isMesh || part.isSkinnedMesh || Array.isArray(part.material) || part.userData.sharp || part.geometry?.type !== 'BoxGeometry' || kept(part)) return;
     const { width, height, depth } = part.geometry.parameters, [thin, middle] = [width, height, depth].sort((x, y) => x - y);
     if (!(thin >= 0.06) || middle > 3) return;                                  // too thin to have an edge worth rounding, or a wall, floor or building
     part.geometry = rounded(width, height, depth, Math.min(thin * 0.24, 0.14));

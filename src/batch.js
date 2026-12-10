@@ -157,7 +157,7 @@ export function makePlaces(scene, skip) {
 // room to spare all round the edge of the picture, so it is never seen arriving. Squares close to him always stay,
 // because things behind him can still throw a shadow into view.
 // (The lamps inside buildings are kept out of this: a lamp coming and going would make the whole picture stutter.)
-const SQUARE = 60, ALWAYS = 135, cells = [];
+const SQUARE = 60, ALWAYS = 95, cells = []; // (ALWAYS: whatever is this near is kept even behind him, since its shadow may fall where he can see)
 function makeCells(boxes) {
   const spot = new THREE.Vector3(), size = new THREE.Vector3();
   for (const place of places) {
@@ -185,7 +185,7 @@ export function updateCells(camera) {
   if (!cells.length) return;
   camera.getWorldPosition(eye);
   camera.getWorldDirection(gaze);
-  const up = Math.tan(camera.fov * Math.PI / 360), across = up * camera.aspect, edge = Math.atan(Math.hypot(up, across)) + 0.5; // the corner of the picture, and half a radian to spare
+  const up = Math.tan(camera.fov * Math.PI / 360), across = up * camera.aspect, edge = Math.atan(Math.hypot(up, across)) + 0.3; // the corner of the picture, and half a radian to spare
   for (const cell of cells) {
     if (!cell.place.awake) continue;
     const far = toward.subVectors(cell.centre, eye).length();

@@ -13,7 +13,7 @@ import { createNeighbourhood } from './neighbourhood.js';
 import { createGunShop, updateGunShop } from './gunshop.js';
 import { createCity, updateCity, WHEEL, REDS } from './city.js';
 import { sfx, updateSound } from './sound.js';
-import { createRadios, updateRadio, nextStation, stationName, radioState } from './radio.js';
+import { createRadios, updateRadio, nextStation, stationName, radioState, nowPlaying } from './radio.js';
 import { createSea, updateSea, shelterIslands, addJetSki, updateJetSkis, jetSkiNear, seaLanding, fishingBoatNear, castOff, leaveFishingBoat, updateFishingBoat, climbAboardSpot, onBoat } from './sea.js';
 import { createTurfs, updateTurfs } from './gangs.js';
 import { makeFish, rollCatch, createFishStall, SHOW_LENGTH } from './fishing.js';
@@ -2626,7 +2626,7 @@ function keepSolid() {
     }
     const count = buildSolids(scene, movers);
     moversKept = movers;
-    if (new URLSearchParams(location.search).get('smooth') !== 'off') { const smoothed = smoothBlocks(scene); if (testView.has('smooth')) console.log(`TEST smooth: ${smoothed} blocks rounded`); } // (hard edges taken off: see smooth.js)
+    if (new URLSearchParams(location.search).get('smooth') !== 'off') { const smoothed = smoothBlocks(scene, movers); if (testView.has('smooth')) console.log(`TEST smooth: ${smoothed} blocks rounded`); } // (hard edges taken off: see smooth.js)
     findStreetLamps();
     if (testView.get('batch') !== 'off') { weldPlan = planBatches(scene, movers); weldAt = performance.now() + 4000; } // (welded a few seconds from now: see below)
     if (testView.has('solids')) { console.log(`TEST solids: ${count}`); if (testView.get('solids') === 'show') showSolids(scene); }
@@ -2665,7 +2665,7 @@ const CHARACTERS = [
 ];
 const COMRADE_SUIT = { top: 0x5d6354, bottom: 0x33362f, shoes: 0x141414 };
 let character = new URLSearchParams(location.search).get('as') || (() => { try { return localStorage.getItem('gta7-character'); } catch { return null; } })() || 'gangster';
-let furHat = null, fedora = null, picking = false;
+let furHat = null, fedora = null, picking = false, earphones = true; // (earphones in from the start: rap in his ears wherever he walks. N changes it, or turns it off)
 // The Comrade says a word or two of Russian when he hits somebody, is hurt, or starts talking to someone.
 const RU_HIT = ['Davai!', 'Na!', 'Poluchi!', 'Ura!', 'Vot tak!'], RU_HURT = ['Blin!', 'Chyort!', 'Oy!', 'Nichevo...'], RU_HELLO = ['Privet.', 'Zdravstvuyte.', 'Da?', 'Tovarishch!'], RU_DRINK = ['Na zdorovye!', 'Khorosho.', 'Like water.', 'In Moscow, this is breakfast.'];
 let ruSaidAt = -9;
@@ -5680,6 +5680,7 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyP') setPhone(!phoneOpen);
     if (e.code === 'KeyB') useSpray();
     if (e.code === 'KeyN' && driving && !truck.plane) { sfx('click'); toast(`♪ ${nextStation()}`); } // the car radio
+    else if (e.code === 'KeyN' && !driving && !e.repeat) { sfx('click'); const name = nextStation(true); earphones = !name.startsWith('Radio off'); toast(earphones ? `♪ Earphones in: ${name}  ·  N changes the station` : '♪ Earphones out.'); } // the same stations, in his ears, anywhere
     if (e.code === 'KeyX' || e.code === 'ControlLeft' || e.code === 'ControlRight') { if (byBall()) kickQueued = true; startKick(); } // X or Ctrl: a kick (at the football, if he is by it)
     if (e.code === 'KeyZ') startThrow();
     if (e.code === 'KeyQ') { // draw or put away the gun
@@ -6645,7 +6646,8 @@ if (lizardInReach) { killIguana(lizardInReach); playStrike('punch'); }
   const inCar = driving && !truck.plane;
   if (inCar && !updateRadio.wasInCar) toast(`♪ ${stationName()}  ·  N changes the station`);
   updateRadio.wasInCar = inCar;
-  updateRadio(dt, { inCar, position: here });
+  updateRadio(dt, { inCar, position: here, earphones });
+  { const song = (inCar || earphones) ? nowPlaying() : ''; if (song && song !== updateRadio.song) toast(`♪ Block FM: "${song}"`); updateRadio.song = song; } // a new song has come on
   if (testView.has('soundtest') && Math.floor(time / 3) !== updateRadio.said) { updateRadio.said = Math.floor(time / 3); console.log('RADIO ' + radioState()); } // ?soundtest reports what is playing
   updateSound(dt, {
     position: here,

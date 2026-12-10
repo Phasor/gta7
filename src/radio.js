@@ -69,6 +69,26 @@ const kick = (t, volume = 0.5) => thump(t, 130, 44, 0.22, volume);
 const snare = (t, volume = 0.16, length = 0.13) => { burst(t, length, volume, 'bandpass', 1900); thump(t, 220, 150, 0.07, volume * 0.6); };
 const hat = (t, volume = 0.05) => burst(t, 0.035, volume, 'highpass', 7500);
 
+// A rap beat, built from a recipe: which steps the kick lands on, the bass line, and a two-bar tune.
+const N = null;
+const rapSong = (o) => ({ title: o.title, bpm: o.bpm, swing: o.swing, chords: o.chords,
+  play(t, s, bar, chord, next, len) {
+    if (bar % 28 === 0 && s < 8) { if (s % 4 === 0) kick(t, 0.5); hat(t, 0.04); return; }      // each song comes in on the drums alone
+    if (o.kicks.includes(s) || (o.kickAlt?.includes(s) && bar % 2)) kick(t, 0.62);
+    if (s === 4 || s === 12) { snare(t, 0.22, 0.16); burst(t + 0.01, 0.07, 0.07, 'bandpass', 2400); }
+    if (s === 15 && bar % 4 === 3) snare(t, 0.1, 0.07);                                       // a little roll into the next round
+    if (o.trap) { hat(t, s % 2 ? 0.022 : 0.045); if ((s === 7 || s === 15) && chance(bar % 4, s) > 0.4) { hat(t + len / 3, 0.03); hat(t + 2 * len / 3, 0.03); } } // fast, rattling hats
+    else hat(t, s % 4 === 2 ? 0.06 : s % 2 ? 0.018 : 0.04);
+    const bass = o.bass[s];
+    if (bass !== undefined) note(t, chord[0] - 24 + bass, len * 3, 0.5, 'sine', 0, 0.012);    // a sub bass you feel more than hear
+    const drop = bar % 28 >= 12 && bar % 28 < 16;                                             // half way through, the tune drops out and leaves the drums and bass
+    const line = (bar % 2 ? o.b : o.a)[s];
+    if (line !== null && !drop) { note(t, chord[0] + o.high + line, len * o.hold, o.loud, o.lead, o.cut, o.attack); if (o.double) note(t, chord[0] + o.high + 12 + line, len * o.hold * 0.8, o.loud * 0.35, o.lead, o.cut); }
+    if (s === 0 && o.pad) chordOf(t, chord, 0, len * 14, 0.028, o.pad, 600, 0.2);             // low strings under it
+    if (o.stab?.includes(s) && !drop) chordOf(t, chord, 12, len * 1.2, 0.04, 'sawtooth', 1800, 0.01); // brass or organ stabs
+    if (o.scratch && bar % 4 === 3 && (s === 6 || s === 13)) burst(t, 0.12, 0.05, 'bandpass', 900); // a record scratch
+  } });
+
 // Each station: how fast, how much swing, its four chords (one a bar), and what is played on each
 // of the sixteen steps of a bar.  play(t, step, bar, chord, nextChord, stepLength)
 const STATIONS = [
@@ -130,7 +150,42 @@ const STATIONS = [
       if (hook[s] !== null) note(t, 69 + hook[s], len * 1.4, 0.075, 'square', 2600, 0.01);
       if (bar % 8 === 7 && s >= 8) burst(t, 0.05, 0.02 + (s - 8) * 0.012, 'highpass', 5000);                       // a rising hiss into the next round
     } },
+  // Block FM: hard rap beats with nobody rapping over them, one song after another. Each is its own beat: its own
+  // speed, key, drum pattern, bass line and tune. A song runs for 28 bars (a minute and a bit), then the next comes on.
+  { name: 'Block FM', kind: 'hard rap beats', bars: 28, songs: [
+    rapSong({ title: 'Crown Heavy', bpm: 90, swing: 0.14, chords: [[45, 'm'], [45, 'm'], [41, 'M'], [40, 'm']], kicks: [0, 7, 10], kickAlt: [14], bass: { 0: 0, 7: 0, 10: 0, 11: 12, 14: 7 },
+      a: [0, N, N, 3, N, N, 7, N, 12, N, 10, N, 7, N, 3, N], b: [0, N, N, 3, N, N, 7, N, 8, N, 7, N, 3, N, N, N], lead: 'triangle', high: 12, hold: 2.6, loud: 0.085, cut: 1500, double: true, pad: 'sawtooth', scratch: true }),
+    rapSong({ title: 'Cold Streets', bpm: 84, swing: 0.05, chords: [[42, 'm'], [42, 'm'], [38, 'M'], [40, 'M']], kicks: [0, 3, 10], kickAlt: [13], bass: { 0: 0, 3: 0, 10: 0, 13: 7 }, trap: true,
+      a: [12, N, N, N, 10, N, 7, N, N, N, 3, N, 7, N, N, N], b: [12, N, N, N, 10, N, 7, N, N, N, 15, N, 12, N, 10, N], lead: 'sine', high: 24, hold: 4, loud: 0.08, cut: 0, attack: 0.004, pad: 'sawtooth' }),
+    rapSong({ title: 'Throne Room', bpm: 96, swing: 0.1, chords: [[43, 'm'], [39, 'M'], [46, 'M'], [41, 'M']], kicks: [0, 6, 8, 11], bass: { 0: 0, 6: 0, 8: 12, 11: 0, 14: 7 }, stab: [0, 3, 6],
+      a: [7, N, 7, N, 10, N, N, 12, N, N, 10, N, 7, N, N, N], b: [7, N, 7, N, 10, N, N, 12, N, N, 15, N, 14, N, 12, N], lead: 'sawtooth', high: 12, hold: 1.8, loud: 0.06, cut: 2200, attack: 0.02, scratch: true }),
+    rapSong({ title: 'Midnight Ledger', bpm: 78, swing: 0.16, chords: [[40, 'm'], [40, 'm'], [45, 'm'], [47, 'M']], kicks: [0, 8, 11], kickAlt: [3], bass: { 0: 0, 8: 0, 11: 0, 14: 10 },
+      a: [N, N, 12, N, N, N, 15, N, 14, N, N, N, 10, N, N, N], b: [N, N, 12, N, N, N, 15, N, 19, N, N, 17, N, N, 15, N], lead: 'sine', high: 24, hold: 5, loud: 0.07, cut: 0, attack: 0.03, pad: 'triangle' }),
+    rapSong({ title: 'Bounce Back', bpm: 100, swing: 0.2, chords: [[48, 'm'], [44, 'M'], [46, 'M'], [43, 'm']], kicks: [0, 5, 8, 13], bass: { 0: 0, 3: 12, 5: 0, 8: 0, 11: 7, 13: 0 },
+      a: [0, 3, N, 7, N, 3, 0, N, 0, 3, N, 7, N, 10, 7, N], b: [0, 3, N, 7, N, 3, 0, N, 12, N, 10, N, 7, N, 3, N], lead: 'square', high: 24, hold: 0.9, loud: 0.04, cut: 2600, scratch: true }),
+    rapSong({ title: 'Sunday Organ', bpm: 88, swing: 0.22, chords: [[41, 'm'], [46, 'm'], [48, 'M'], [41, 'm']], kicks: [0, 7, 8], kickAlt: [15], bass: { 0: 0, 7: 7, 8: 0, 12: 3, 14: 5 }, stab: [2, 10],
+      a: [0, N, 3, N, 7, N, N, 10, N, 7, N, 3, N, N, 0, N], b: [0, N, 3, N, 7, N, N, 10, N, 12, N, 10, N, 7, N, N], lead: 'square', high: 12, hold: 2.2, loud: 0.05, cut: 1300, attack: 0.015, double: true }),
+    rapSong({ title: 'No Witnesses', bpm: 82, swing: 0.04, chords: [[44, 'm'], [44, 'm'], [43, 'M'], [39, 'M']], kicks: [0, 2, 10], kickAlt: [7, 13], bass: { 0: 0, 2: 0, 10: 0, 12: 12 }, trap: true,
+      a: [0, N, N, 1, N, N, 0, N, N, N, 7, N, N, 8, N, N], b: [0, N, N, 1, N, N, 0, N, N, N, 12, N, 13, N, 12, N], lead: 'triangle', high: 24, hold: 3, loud: 0.09, cut: 1800, pad: 'sawtooth' }),
+    rapSong({ title: 'Paper Route', bpm: 94, swing: 0.12, chords: [[45, 'm'], [48, 'M'], [43, 'M'], [40, 'm']], kicks: [0, 4, 7, 10], bass: { 0: 0, 4: 0, 7: 7, 10: 0, 13: 12 },
+      a: [12, 10, N, 7, N, N, 3, N, 7, N, N, N, 3, N, 0, N], b: [12, 10, N, 7, N, N, 3, N, 7, N, 10, N, 12, N, 15, N], lead: 'triangle', high: 12, hold: 2, loud: 0.09, cut: 1900, double: true, stab: [8], scratch: true }),
+  ] },
+  // His own music: a song file of his own, kept on his own computer (public/mysongs/king.mp3). It is not part of the game.
+  { name: 'My Songs', kind: 'your own music', file: 'mysongs/king.mp3', play() {} },
 ];
+// The player for a song file.
+let mine = null, mineMissing = false;
+function ownSong(file, volume) {
+  if (!mine && volume > 0) {
+    mine = new Audio(import.meta.env.BASE_URL + file);
+    mine.loop = true;
+    mine.addEventListener('error', () => { mineMissing = true; });
+  }
+  if (!mine) return;
+  mine.volume = Math.min(1, volume * 1.5);
+  if (volume > 0 && mine.paused && !mineMissing) mine.play().catch(() => {});
+  else if (volume <= 0 && !mine.paused) mine.pause();
+}
 
 // --- The radios standing on the beaches ------------------------------------------------
 const beachRadios = [];
@@ -159,12 +214,18 @@ export function createRadios(scene, spots) { // spots: [{ x, y, z, facing, stati
 
 // --- Playing ------------------------------------------------------------------------------
 const REACH = 45; // how far away a beach radio can be heard, in metres
+let footStation = STATIONS.findIndex((one) => one.name === 'Block FM'); // what is in his earphones when he is out walking: rap, unless he changes it
 let carStation = 0, playing = -1, step = 0, bar = 0, nextTime = 0;
-export const stationName = () => (carStation < 0 ? 'Radio off' : `${STATIONS[carStation].name} · ${STATIONS[carStation].kind}`);
-export function nextStation() { // the car radio: round the stations, then off
+// If he has put a song of his own in the folder, every car starts on it.
+fetch(import.meta.env.BASE_URL + STATIONS[STATIONS.length - 1].file, { method: 'HEAD' }).then((reply) => { if (reply.ok && /audio|octet/.test(reply.headers.get('content-type') || '')) carStation = STATIONS.length - 1; else mineMissing = true; }).catch(() => { mineMissing = true; });
+export const stationName = () => (carStation < 0 ? 'Radio off' : `${STATIONS[carStation].name} · ${STATIONS[carStation].file && mineMissing ? 'no song yet: put king.mp3 in the mysongs folder' : STATIONS[carStation].kind}`);
+export function nextStation(onFoot = false) { // the car radio (or, out walking, his earphones): round the stations, then off
+  if (onFoot) { footStation = footStation + 1 >= STATIONS.length ? -1 : footStation + 1; return footStation < 0 ? 'Radio off' : `${STATIONS[footStation].name} · ${STATIONS[footStation].kind}`; }
   carStation = carStation + 1 >= STATIONS.length ? -1 : carStation + 1;
   return stationName();
 }
+let songNow = '';
+export const nowPlaying = () => (playing >= 0 && STATIONS[playing].songs ? songNow : ''); // the name of the song that is on, on a station that has songs
 export const radioState = () => `${playing < 0 ? 'off' : STATIONS[playing].name} step ${bar}:${step}`;
 
 // state: { inCar, position }
@@ -173,6 +234,7 @@ export function updateRadio(dt, state) {
   const { ctx } = out;
   let station = -1, volume = 0, high = 30, low = 9000;
   if (state.inCar) { station = carStation; volume = 0.5; }
+  else if (state.earphones && footStation >= 0) { station = footStation; volume = 0.42; }       // his earphones, out walking
   else for (const radio of beachRadios) { // the nearest one in earshot: thin and tinny, out of a small speaker
     const far = Math.hypot(radio.x - state.position.x, radio.z - state.position.z);
     if (radio.club) { // a club: loud and full inside; from the street, just the thud of the bass through the walls
@@ -184,13 +246,17 @@ export function updateRadio(dt, state) {
     if (loud > volume) { station = radio.station; volume = loud; high = 320; low = 3400; }
   }
   if (station < 0) volume = 0;
+  const file = station >= 0 ? STATIONS[station].file : null;
+  ownSong(file || STATIONS[STATIONS.length - 1].file, file ? volume : 0);                      // a song of his own plays by itself, in place of the band
+  if (file) volume = 0;
   bus.gain.gain.setTargetAtTime(volume, ctx.currentTime, 0.12);
   bus.high.frequency.setTargetAtTime(high, ctx.currentTime, 0.1);
   bus.low.frequency.setTargetAtTime(low, ctx.currentTime, 0.1);
-  for (const radio of beachRadios) radio.group.scale.y = 1 + (playing === radio.station && !state.inCar && step % 4 === 0 ? 0.03 : 0); // it thumps with the beat
-  if (station !== playing) { playing = station; step = 0; bar = 0; nextTime = ctx.currentTime + 0.08; }
+  for (const radio of beachRadios) radio.group.scale.y = 1 + (playing === radio.station && !state.inCar && !state.earphones && step % 4 === 0 ? 0.03 : 0); // it thumps with the beat
+  if (station !== playing) { playing = station; step = 0; bar = station >= 0 && STATIONS[station].songs ? Math.floor(Math.random() * STATIONS[station].songs.length) * STATIONS[station].bars : 0; nextTime = ctx.currentTime + 0.08; } // (a station with songs comes on at the start of one of them)
   if (playing < 0) return;
-  const tune = STATIONS[playing], length = 60 / tune.bpm / 4;
+  const band = STATIONS[playing], tune = band.songs ? band.songs[Math.floor(bar / band.bars) % band.songs.length] : band, length = 60 / tune.bpm / 4;
+  songNow = band.songs ? tune.title : '';
   if (nextTime < ctx.currentTime - 0.3) nextTime = ctx.currentTime + 0.05; // (the game was paused: pick the beat up again)
   while (nextTime < ctx.currentTime + 0.25) {
     const chord = tune.chords[bar % tune.chords.length], next = tune.chords[(bar + 1) % tune.chords.length];
