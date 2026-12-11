@@ -341,7 +341,10 @@ export function updatePlayer(player, input, cameraYaw, dt, halfMap) {
   // On the ground he goes where he is steered. In the air he keeps the speed he left the ground with, and can
   // only nudge it: you cannot change your mind half-way through a jump.
   const wantX = moving ? dx * speed * (player.boost || 1) : 0, wantZ = moving ? dz * speed * (player.boost || 1) : 0; // boost: a burst of energy after a snack
-  const hold = player.onGround || swimming ? 1 : Math.min(1, 1.6 * dt);
+  // He has weight: it takes a stride to get up to speed, and a step or two to pull up (more from a flat-out run).
+  const hold = swimming ? 1 : player.onGround ? Math.min(1, (moving ? (sprinting ? 9 : 13) : 10) * dt) : Math.min(1, 1.6 * dt);
+  const hadX = player.vx || 0, hadZ = player.vz || 0;
+  let yawRate = 0;
   player.vx = (player.vx || 0) + (wantX - (player.vx || 0)) * hold;
   player.vz = (player.vz || 0) + (wantZ - (player.vz || 0)) * hold;
   group.position.x += player.vx * dt;
@@ -356,14 +359,30 @@ export function updatePlayer(player, input, cameraYaw, dt, halfMap) {
     const target = squareUp ? Math.atan2(fx, fz) : Math.atan2(dx, dz);
     let diff = target - group.rotation.y;
     diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-    group.rotation.y += diff * Math.min(1, TURN_RATE * dt);
+    const turned = diff * Math.min(1, (sprinting && !squareUp ? 8.5 : TURN_RATE) * dt); // (flat out he cannot spin on the spot: he swings round)
+    group.rotation.y += turned;
+    yawRate = turned / Math.max(dt, 1e-3);
   }
 
   // Stay on the map.
   const limit = halfMap - 1;
   group.position.x = THREE.MathUtils.clamp(group.position.x, -limit, EAST_EDGE);
   group.position.z = THREE.MathUtils.clamp(group.position.z, -limit, limit);
+  const atX = group.position.x, atZ = group.position.z;
   pushOut(group.position, 0.35, true); // can't walk through walls (but can go in the lake)
+  // Running into something solid stops him: flat out and head on, he bounces off it and staggers.
+  const shovedX = group.position.x - atX, shovedZ = group.position.z - atZ, shoved = Math.hypot(shovedX, shovedZ), pace = Math.hypot(player.vx, player.vz);
+  player.staggerWait = Math.max(0, (player.staggerWait || 0) - dt);
+  player.stagger = Math.max(0, (player.stagger || 0) - 2.6 * dt);
+  if (shoved > 1e-5 && shoved < 1 && pace > 0.1 && dt > 0) {
+    if (shoved / (pace * dt) > 0.65 && pace > 4.5 && player.onGround && !swimming && player.staggerWait <= 0) {
+      player.vx *= 0.12; player.vz *= 0.12;
+      player.stagger = 1; player.staggerWait = 0.9; player.hitWall = true;
+    } else {
+      const nx = shovedX / shoved, nz = shovedZ / shoved, into = player.vx * nx + player.vz * nz;
+      if (into < 0) { player.vx -= into * nx; player.vz -= into * nz; } // (he slides along a wall rather than pushing into it)
+    }
+  }
 
   // Jump: a quick dip of the knees to push off, then up. On the way down the
   // knees bend again to absorb the landing.
@@ -407,7 +426,8 @@ export function updatePlayer(player, input, cameraYaw, dt, halfMap) {
   player.air += ((player.onGround ? 0 : 1) - player.air) * Math.min(1, 14 * dt);
 
   // Blend smoothly between standing, walking, running and crouching.
-  const targetMotion = !moving ? 0 : sprinting ? 2 : 1;
+  const going = Math.hypot(player.vx, player.vz), coast = player.onGround && !swimming ? Math.min(2, going <= WALK_SPEED ? going / WALK_SPEED : 1 + (going - WALK_SPEED) / (SPRINT_SPEED - WALK_SPEED)) : 0;
+  const targetMotion = !moving ? (coast > 0.25 ? coast : 0) : sprinting ? 2 : 1; // (his legs keep going for the step or two it takes to stop)
   player.motion += (targetMotion - player.motion) * Math.min(1, 8 * dt);
   player.crouch += ((crouching ? 1 : 0) - player.crouch) * Math.min(1, 12 * dt);
 
@@ -432,10 +452,27 @@ export function updatePlayer(player, input, cameraYaw, dt, halfMap) {
   for (const entry of player.cleanPose) entry.rotation.copy(entry.bone.quaternion);
   player.cleanHips.copy(b.hips.position);
 
+  // Weight in the body: he leans into a run as it starts, sits back as he pulls up, banks into a turn, and is
+  // thrown back when he runs into a wall. All of it small: felt more than seen.
+  {
+    const face = group.rotation.y, ahead = ((player.vx - hadX) * Math.sin(face) + (player.vz - hadZ) * Math.cos(face)) / Math.max(dt, 1e-3);
+    const steady = player.onGround && !swimming && player.down < 0.01 && !input.aim ? 1 : 0;
+    const wantLean = steady * THREE.MathUtils.clamp(ahead * 0.006, -0.07, 0.11), wantBank = steady * THREE.MathUtils.clamp(-yawRate * going * 0.0045, -0.13, 0.13);
+    player.lean = (player.lean || 0) + (wantLean - (player.lean || 0)) * Math.min(1, 7 * dt);
+    player.bank = (player.bank || 0) + (wantBank - (player.bank || 0)) * Math.min(1, 6 * dt);
+    const tip = player.lean - 0.12 * (player.stagger || 0);
+    if (Math.abs(tip) > 0.002 || Math.abs(player.bank) > 0.002) {
+      sideways.set(Math.cos(face), 0, -Math.sin(face));
+      forwards.set(Math.sin(face), 0, Math.cos(face));
+      turnBone(b.spine, sideways, tip);
+      turnBone(b.spine, forwards, player.bank);
+    }
+  }
+
   // Crouch: bend the legs and lean forward on top of the animation. The same
   // pose is used for the dip before a jump, absorbing a landing, and the squat
   // he passes through when getting up off the floor.
-  const c = Math.max(player.crouch, squat, dip, 0.6 * player.land * player.land);
+  const c = Math.max(player.crouch, squat, dip, 0.6 * player.land * player.land, 0.22 * (player.stagger || 0));
   if (c > 0.001) {
     // Bones in this model each point their own way, so turn them about the
     // character's sideways axis as seen from outside, not about their own axes.

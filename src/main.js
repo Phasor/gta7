@@ -1951,7 +1951,8 @@ function openChat(who) {
   if (who) ruSay(RU_HELLO, 0.7);
   chatOpen = true;
   chatWith = who;
-  who.talkTime = 8;
+  if (who) who.talkTime = 8;
+  chatBox.placeholder = who ? 'Type what you want to say, then press Enter  (Esc to cancel)' : 'Nobody is close: type it and you will shout it out  (Enter to say it, Esc to cancel)';
   keys.clear();
   chatBox.value = '';
   chatBox.style.display = 'block';
@@ -1959,6 +1960,7 @@ function openChat(who) {
 }
 function closeChat() {
   if (codeEntry) { codeEntry = false; chatBox.maxLength = 80; chatBox.placeholder = 'Type what you want to say, then press Enter  (Esc to cancel)'; }
+  if (!chatWith && !codeEntry) chatBox.placeholder = 'Type what you want to say, then press Enter  (Esc to cancel)';
   phoneTalk = false;
   chatOpen = false;
   chatBox.style.display = 'none';
@@ -1967,11 +1969,20 @@ function closeChat() {
 function sayIt() {
   if (phoneTalk) { const typed = chatBox.value.trim().slice(0, 80); closeChat(); return phoneSay(typed); } // he was typing to a friend on the phone
   if (codeEntry) { const typed = chatBox.value.trim().toUpperCase(); closeChat(); return tryCode(typed); } // it was the vault's keypad he was typing into
-  const text = chatBox.value.trim().slice(0, 80), who = chatWith;
+  const text = chatBox.value.trim().slice(0, 80);
+  let who = chatWith;
   closeChat();
-  if (!text || !who) return;
+  if (!text) return;
+  if (!who) { // nobody beside him: he says it out loud. A soldier hears a shout from a long way off; anybody else has to be fairly near.
+    const here = player.group.position, far = (one) => Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z);
+    const nearest = (list) => list.reduce((best, one) => (!best || far(one) < far(best) ? one : best), null);
+    const guard = nearest((npcs.cashiers || []).filter((one) => one.spot?.rifle && one.dead <= 0 && far(one) < 70));
+    const other = nearest([...npcs, ...(npcs.cashiers || [])].filter((one) => !one.away && one.state !== 'dead' && !(one.dead > 0) && Math.abs(one.group.position.y - here.y) < 3 && far(one) < 14));
+    who = guard || other;
+  }
   me ??= { group: player.group, self: true };
   speak(me, text, 4);
+  if (!who) return; /* nobody heard */
   setTimeout(() => { // they take a moment, then answer
     if (who.state === 'dead' || who.dead > 0 || who.away) return;
     if (who.spot?.rifle) return armyAnswer(who, text);                       // a soldier: he wants the code
@@ -2487,6 +2498,55 @@ function repairCar() {
   toast(`Mick knocks out ${dents} dent${dents > 1 ? 's' : ''} for G$ ${bill}. Good as new.`);
 }
 let smokeTick = 0;
+// Rubber left on the road: sliding sideways, or stamping on the brakes at speed, each back tyre draws a black line
+// where it went, and smokes. (The last few hundred metres of it stay; older marks are worn away.)
+const tyreMarks = { mesh: null, next: 0, last: null, puff: 0 }, MARKS = 600, markAt = new THREE.Object3D();
+function layTyreMarks(dt) {
+  const p = truck.group.position;
+  const sliding = !truck.plane && !truck.board && !truck.scooter && (truck.skid > 0.2 || truck.locked) && Math.abs(truck.speed) > 3 && waterDepthAt(p) <= 0;
+  if (!sliding) { tyreMarks.last = null; return; }
+  if (!tyreMarks.mesh) {
+    const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x0a0a0a, transparent: true, opacity: 0.4, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), MARKS);
+    mesh.count = 0; mesh.frustumCulled = false; mesh.userData.everywhere = true; mesh.renderOrder = 2;
+    scene.add(mesh);
+    tyreMarks.mesh = mesh;
+  }
+  const fx = Math.sin(truck.heading), fz = Math.cos(truck.heading), hw = (truck.size?.hw ?? 0.9) * 0.82, back = (truck.size?.hl ?? 2.2) * 0.62;
+  const now = (truck.bike ? [0] : [-1, 1]).map((side) => [p.x - fx * back + fz * side * hw, p.z - fz * back - fx * side * hw]);
+  if ((tyreMarks.puff -= dt) <= 0 && (truck.skid > 0.3 || Math.abs(truck.speed) > 8)) { tyreMarks.puff = 0.07; const [x, z] = now[(Math.random() * now.length) | 0]; emitSmoke(gun, puffSpot.set(x, p.y + 0.15, z), 1.3); }
+  if (!tyreMarks.last || tyreMarks.last.length !== now.length) { tyreMarks.last = now; return; }
+  if (Math.hypot(now[0][0] - tyreMarks.last[0][0], now[0][1] - tyreMarks.last[0][1]) < 0.45) return;
+  now.forEach(([x, z], i) => {
+    const [ox, oz] = tyreMarks.last[i], long = Math.hypot(x - ox, z - oz);
+    if (long > 4) return;
+    markAt.position.set((x + ox) / 2, p.y + 0.03, (z + oz) / 2);
+    markAt.rotation.set(0, Math.atan2(x - ox, z - oz), 0);
+    markAt.scale.set(truck.bike ? 0.12 : 0.2, 1, long + 0.06);
+    markAt.updateMatrix();
+    tyreMarks.mesh.setMatrixAt(tyreMarks.next, markAt.matrix);
+    tyreMarks.next = (tyreMarks.next + 1) % MARKS;
+    tyreMarks.mesh.count = Math.min(MARKS, tyreMarks.mesh.count + 1);
+  });
+  tyreMarks.mesh.instanceMatrix.needsUpdate = true;
+  tyreMarks.last = now;
+}
+// What can be heard close by: the three nearest cars on the move, and anyone standing or strolling within earshot.
+function heardNear(here, dt) {
+  const cars = [], talkers = [];
+  for (const list of [traffic, islandTraffic]) for (const car of list) {
+    if (car.active === false || !car.group.visible || car === truck) continue;
+    const d = Math.hypot(car.group.position.x - here.x, car.group.position.z - here.z), closing = car.heardAt !== undefined ? (car.heardAt - d) / Math.max(dt, 1e-3) : 0;
+    car.heardAt = d;
+    if (d < 48) cars.push({ d, speed: Math.abs(car.speed || 0), closing });
+  }
+  cars.sort((a, b) => a.d - b.d);
+  if (!driving && !boating) for (const one of npcs) {
+    if ((one.state !== 'idle' && one.state !== 'walk') || !one.group.visible) continue;
+    const d = Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z);
+    if (d < 9 && Math.abs(one.group.position.y - here.y) < 2.5) talkers.push({ d, high: one.kind === 'woman' });
+  }
+  return { cars: cars.slice(0, 3), talkers };
+}
 function updateRoads(dt) {
   if (!npcs.view) return;
   if (player.group.position.x > -400 && player.group.position.z > -300) updateAirport(airport, dt);
@@ -2528,7 +2588,8 @@ function updateRoads(dt) {
   if (driving) {
     if (truck.bump > 7 && gameTime - (truck.dentAt ?? -9) > 0.9) addDent(truck); // hit a wall, a lamp post, a parked car...
     else if (truck.bump > 2.5 && gameTime - (truck.thudAt ?? -9) > 0.6) { truck.thudAt = gameTime; sfx('thud'); } // a gentler knock: no damage, but you hear it
-    if (truck.skid > 0.16 && gameTime - (truck.skidAt ?? -9) > 0.28) { truck.skidAt = gameTime; sfx('skid'); } // tyres squealing in a slide
+    layTyreMarks(dt);
+    if ((truck.skid > 0.16 || (truck.locked && !truck.board && !truck.scooter)) && gameTime - (truck.skidAt ?? -9) > 0.28) { truck.skidAt = gameTime; sfx('skid'); } // tyres squealing in a slide
     if (testView.has('dents') && !updateRoads.dented) { updateRoads.dented = true; for (let i = 0; i < Number(testView.get('dents')); i++) addDent(truck); }
     smokeTick -= dt;
     if ((truck.dents || 0) >= 4 && smokeTick <= 0) { // badly knocked about: smoke from under the bonnet
@@ -2662,8 +2723,9 @@ const wardrobe = Object.assign({ outfit: 'own', outfits: ['own'], owned: [], on:
 const CHARACTERS = [
   { key: 'gangster', name: 'THE GANGSTER', blurb: 'Miami born. Sharp suit, sharper temper.' },
   { key: 'comrade', name: 'THE COMRADE', blurb: 'Fresh off the boat from Moscow. Fur hat, long coat, no smile.' },
+  { key: 'heavy', name: 'THE HEAVYWEIGHT', blurb: 'Tall and built like a door. Nobody asks him twice.' },
 ];
-const COMRADE_SUIT = { top: 0x5d6354, bottom: 0x33362f, shoes: 0x141414 };
+const COMRADE_SUIT = { top: 0x5d6354, bottom: 0x33362f, shoes: 0x141414 }, HEAVY_SUIT = { top: 0x1b1c20, bottom: 0x1b1c20, shoes: 0xf4f0e6 };
 let character = new URLSearchParams(location.search).get('as') || (() => { try { return localStorage.getItem('gta7-character'); } catch { return null; } })() || 'gangster';
 let furHat = null, fedora = null, picking = false, earphones = true; // (earphones in from the start: rap in his ears wherever he walks. N changes it, or turns it off)
 // The Comrade says a word or two of Russian when he hits somebody, is hurt, or starts talking to someone.
@@ -2703,6 +2765,28 @@ function updateCharacter() {
       });
     }
   } else if (furHat) furHat.visible = false;
+  if (character === 'heavy') {
+    fedora ??= player.group.getObjectByName('Wolf3D_Headwear');
+    if (fedora?.visible) fedora.visible = false;                              // bare-headed
+    if (myHat?.visible) myHat.visible = false;
+    if (!updateCharacter.built) {
+      updateCharacter.built = true;
+      const bone = (name) => player.group.getObjectByName(name);
+      // Tall: the whole of him is a little bigger. Strong: a deeper chest and wider shoulders, a thick neck, heavy
+      // arms and solid legs (thicker, not longer), with his head kept the size it was.
+      let whole = player.bones.hips;
+      while (whole.parent && whole.parent !== player.group) whole = whole.parent;
+      whole.scale.multiplyScalar(1.07);
+      bone('Spine2')?.scale.setScalar(1.12);
+      bone('Neck')?.scale.set(1.14 / 1.12, 1 / 1.12, 1.14 / 1.12);
+      bone('Head')?.scale.set(1 / 1.14, 1, 1 / 1.14);
+      for (const name of ['LeftArm', 'RightArm']) bone(name)?.scale.set(1.13, 1, 1.13);
+      for (const name of ['LeftUpLeg', 'RightUpLeg']) bone(name)?.scale.set(1.1, 1, 1.1);
+      player.group.traverse((part) => {                                       // dark skin
+        if (part.isMesh && /Wolf3D_(Head|Body)$/i.test(part.name)) { part.material = part.material.clone(); part.material.color.setRGB(0.22, 0.17, 0.16); }
+      });
+    }
+  }
 }
 // The pictures on the two cards.
 function drawPortrait(canvas, who) {
@@ -2731,6 +2815,20 @@ function drawPortrait(canvas, who) {
     oval(117, 151, 3.6, 2.8, '#2a3a4a'); oval(143, 151, 3.6, 2.8, '#2a3a4a');
     shape('#d3a788', [128, 156], [124, 172], [134, 172]);
     ink.strokeStyle = '#7a4a3c'; ink.lineWidth = 2.6; ink.beginPath(); ink.moveTo(118, 183); ink.lineTo(142, 183); ink.stroke();
+  } else if (who === 'heavy') {
+    ink.fillStyle = '#0e1424'; ink.fillRect(0, 0, W, H);                                         // a dark wall, and one light on him
+    const lit = ink.createRadialGradient(130, 120, 10, 130, 150, 190); lit.addColorStop(0, 'rgba(255,214,120,0.5)'); lit.addColorStop(1, 'rgba(255,214,120,0)'); ink.fillStyle = lit; ink.fillRect(0, 0, W, H);
+    shape('#17181c', [18, H], [30, 238], [84, 200], [176, 200], [230, 238], [242, H]);          // shoulders like a doorway
+    shape('#24262c', [84, 200], [130, 226], [176, 200], [164, 196], [96, 196]);
+    shape('#4a2f20', [106, 170], [154, 170], [160, 206], [130, 222], [100, 206]);                // a thick neck
+    oval(130, 132, 36, 44, '#5a3a28');                                                           // his head, shaved close
+    oval(130, 100, 33, 16, '#3a2418');
+    oval(94, 136, 5, 10, '#4a2f20'); oval(166, 136, 5, 10, '#4a2f20');
+    ink.fillStyle = '#1c120c'; ink.fillRect(110, 124, 16, 3.5); ink.fillRect(134, 124, 16, 3.5);
+    oval(118, 134, 3.4, 2.6, '#120a06'); oval(142, 134, 3.4, 2.6, '#120a06');
+    shape('#4a2f20', [128, 138], [123, 154], [137, 154]);
+    ink.strokeStyle = '#2a1810'; ink.lineWidth = 9; ink.beginPath(); ink.arc(130, 150, 26, 0.12 * Math.PI, 0.88 * Math.PI); ink.stroke(); // a short beard
+    ink.strokeStyle = '#3a1c14'; ink.lineWidth = 2.4; ink.beginPath(); ink.moveTo(119, 164); ink.lineTo(141, 164); ink.stroke();
   } else {
     const sky = ink.createLinearGradient(0, 0, 0, H); sky.addColorStop(0, '#2a1a5a'); sky.addColorStop(0.5, '#e0562a'); sky.addColorStop(0.74, '#ffc23a'); sky.addColorStop(0.75, '#0f4a5a'); sky.addColorStop(1, '#082a3a');
     ink.fillStyle = sky; ink.fillRect(0, 0, W, H);                                               // a Miami sunset...
@@ -2757,10 +2855,10 @@ function pickCharacter() {
   picking = true;
   document.exitPointerLock?.();
   const screen = document.createElement('div');
-  screen.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;background:radial-gradient(circle at 50% 40%,rgba(34,20,60,0.93),rgba(6,4,14,0.97));font:16px system-ui,sans-serif;color:#f3e9d2';
-  screen.innerHTML = '<div style="font:italic 900 46px Impact,\'Arial Black\',sans-serif;letter-spacing:0.04em;color:#ffd23a;text-shadow:0 3px 0 #0b0718">CHOOSE YOUR CHARACTER</div>';
+  screen.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;overflow:auto;background:radial-gradient(circle at 50% 40%,rgba(34,20,60,0.93),rgba(6,4,14,0.97));font:16px system-ui,sans-serif;color:#f3e9d2';
+  screen.innerHTML = '<div style="font:italic 900 min(46px,6vw) Impact,\'Arial Black\',sans-serif;letter-spacing:0.04em;color:#ffd23a;text-shadow:0 3px 0 #0b0718">CHOOSE YOUR CHARACTER</div>';
   const row = document.createElement('div');
-  row.style.cssText = 'display:flex;gap:34px;flex-wrap:wrap;justify-content:center';
+  row.style.cssText = 'display:flex;gap:18px;flex-wrap:nowrap;justify-content:center';
   const done = (key) => {
     character = key;
     try { localStorage.setItem('gta7-character', key); } catch {}
@@ -2769,18 +2867,18 @@ function pickCharacter() {
     screen.remove();
     picking = false;
     sfx('buy');
-    toast(key === 'comrade' ? 'Welcome to Miami, Comrade. 7: your old army rifle. 9: your vodka (full health, once a day). Drink never makes you drunk.' : 'Welcome back to Miami, boss.');
+    toast(key === 'comrade' ? 'Welcome to Miami, Comrade. 7: your old army rifle. 9: your vodka (full health, once a day). Drink never makes you drunk.' : key === 'heavy' ? 'Welcome to Miami, big man.' : 'Welcome back to Miami, boss.');
   };
-  const keys = (e) => { e.stopPropagation(); e.preventDefault(); const one = CHARACTERS[['Digit1', 'Digit2'].indexOf(e.code)]; if (one) done(one.key); else if (e.code === 'Enter') done(character); };
+  const keys = (e) => { e.stopPropagation(); e.preventDefault(); const one = CHARACTERS[['Digit1', 'Digit2', 'Digit3'].indexOf(e.code)]; if (one) done(one.key); else if (e.code === 'Enter') done(character); };
   CHARACTERS.forEach((one, i) => {
     const card = document.createElement('div'), picture = document.createElement('canvas'), mine = one.key === character;
     picture.width = 260; picture.height = 340;
-    picture.style.cssText = 'display:block;width:260px;height:340px;border-radius:8px';
+    picture.style.cssText = 'display:block;width:100%;height:auto;border-radius:8px';
     drawPortrait(picture, one.key);
-    card.style.cssText = `cursor:pointer;width:260px;padding:12px;border-radius:14px;background:rgba(20,24,18,0.9);border:3px solid ${mine ? '#ffd23a' : 'rgba(243,230,192,0.35)'};text-align:center;transition:transform 0.12s`;
+    card.style.cssText = `cursor:pointer;width:min(200px,26vw);padding:10px;border-radius:14px;background:rgba(20,24,18,0.9);border:3px solid ${mine ? '#ffd23a' : 'rgba(243,230,192,0.35)'};text-align:center;transition:transform 0.12s`;
     card.onmouseenter = () => { card.style.transform = 'scale(1.04)'; }; card.onmouseleave = () => { card.style.transform = ''; };
     card.append(picture);
-    card.insertAdjacentHTML('beforeend', `<div style="font:900 24px Impact,'Arial Black',sans-serif;letter-spacing:0.06em;margin-top:10px">${one.name}</div><div style="opacity:0.85;margin:4px 0 8px;min-height:40px">${one.blurb}</div><div style="font-weight:bold;color:#7ff0f0">Click, or press ${i + 1}${mine ? ' · last played' : ''}</div>`);
+    card.insertAdjacentHTML('beforeend', `<div style="font:900 24px Impact,'Arial Black',sans-serif;letter-spacing:0.06em;margin-top:8px;font-size:20px">${one.name}</div><div style="opacity:0.85;margin:4px 0 8px;min-height:58px;font-size:14px">${one.blurb}</div><div style="font-weight:bold;color:#7ff0f0">Click, or press ${i + 1}${mine ? ' · last played' : ''}</div>`);
     card.onclick = (e) => { e.stopPropagation(); done(one.key); };
     row.append(card);
   });
@@ -2793,7 +2891,7 @@ const worn = {}; // the accessories he has on: key -> the thing itself
 let wearOpen = false, wearPage = 0, wearReady = false, wearNote = '';
 const atThreads = () => !driving && !boating && !trip && jailed <= 0 && near(clothesShop.counter.x, clothesShop.counter.z, 1.7) && player.group.position.y < 2;
 function applyWardrobe() {
-  dyeSuit(player.group, wardrobe.outfit === 'own' && character === 'comrade' ? COMRADE_SUIT : OUTFITS.find((one) => one.key === wardrobe.outfit));
+  dyeSuit(player.group, wardrobe.outfit === 'own' && character === 'comrade' ? COMRADE_SUIT : wardrobe.outfit === 'own' && character === 'heavy' ? HEAVY_SUIT : OUTFITS.find((one) => one.key === wardrobe.outfit));
   for (const item of ACCESSORIES) {
     const want = wardrobe.on.includes(item.key);
     if (want && !worn[item.key]) {
@@ -4849,7 +4947,7 @@ function armyAnswer(who, text) {
   armyAlert = 0;
   speak(who, 'Welcome, Doc.', 4.5);
   sfx('click');
-  toast('The soldiers stand down. You can walk into Fort Gator.');
+  toast('"Khorosho." The soldiers stand down. You can walk into the Russian base.');
 }
 function updateArmy(dt) {
   const here = player.group.position;
@@ -4873,11 +4971,11 @@ function updateArmy(dt) {
     if (gameTime - armyWarned > 20) sfx('megaphone');
     armyWarned = gameTime;
     const nearest = guards.reduce((best, one) => (Math.hypot(one.group.position.x - here.x, one.group.position.z - here.z) < Math.hypot(best.group.position.x - here.x, best.group.position.z - here.z) ? one : best));
-    speak(nearest, any(character === 'comrade' ? ['STOP! You, in the fur hat! Not one step closer. What is the code?', 'HALT! We are watching you, Ivan. Code. Now.', 'That is far enough, Comrade! Code, or turn round!'] : ['STOP! Army checkpoint. What is the code?', 'HALT! What is the code?', 'That is far enough! What is the code?', 'STOP right there! Code, or turn round!']), 4);
+    speak(nearest, any(character === 'comrade' ? ['STOY! You, in the fur hat! Deserter? Not one step closer. What is the code?', 'STOY! We know your face, tovarishch. Code. Now.', 'That is far enough, Comrade! Code, or turn round!'] : ['STOY! Army checkpoint. What is the code?', 'STOY! Halt! What is the code?', 'Nyet! That is far enough! What is the code?', 'STOY! Stop right there! Code, or turn round!']), 4);
   }
   // Past the checkpoint, or inside the wire: they shoot, and it is a crime.
   if (past && guards.length) {
-    if (armyAlert <= 0) { policeKnow(3); sfx('megaphone'); toast(inside ? 'You are inside Fort Gator. The soldiers open fire, and the police are called.' : 'You have run the army checkpoint. The soldiers open fire, and the police are called.'); }
+    if (armyAlert <= 0) { policeKnow(3); sfx('megaphone'); toast(inside ? 'You are inside the Russian air base. The soldiers open fire, and the police are called.' : 'You have run the army checkpoint. The soldiers open fire, and the police are called.'); }
     armyAlert = 14;
   }
   if (armyAlert <= 0) return;
@@ -5521,7 +5619,7 @@ function updateBoarding(dt) {
   } else { // shut: he is in, and the engine starts
     door.visible = false;
     door.rotation.y = 0;
-    sfx('land');
+    sfx('carDoor');
     truck = car;
     driving = true;
     setEngine(car, true);
@@ -5569,7 +5667,7 @@ function toggleDriving() {
     here.set(there.x + Math.cos(truck.heading) * 1.7, there.y, there.z - Math.sin(truck.heading) * 1.7);
     player.group.rotation.y = truck.heading;
     player.group.visible = true;
-    if (!truck.plane && !truck.bike) { carDoor(truck).userData.swing = 0.9; sfx('land'); } // the door swings open as he gets out, and shut behind him
+    if (!truck.plane && !truck.bike) { carDoor(truck).userData.swing = 0.9; sfx('carDoor'); } // the door swings open as he gets out, and shut behind him
   } else if (boarding) {
     return; // already half-way in
   } else if (player.downTime < 0 && Math.hypot(here.x - there.x, here.z - there.z) < 3.4) {
@@ -5690,8 +5788,8 @@ window.addEventListener('keydown', (e) => {
       else toast("You don't own a gun yet. Big Al's Guns is across the road from the petrol station.");
     }
   }
-  if (e.code === 'KeyT' && !e.repeat) { // talk to whoever is in front of him; out on the fishing boat it works the automatic pole
-    if (talkable) { e.preventDefault(); openChat(talkable); } else toggleAutoPole();
+  if (e.code === 'KeyT' && !e.repeat) { // talk to whoever is in front of him; out on the fishing boat it works the automatic pole; with nobody near, he just says it out loud
+    if (talkable) { e.preventDefault(); openChat(talkable); } else if (aboardBoat()) toggleAutoPole(); else if (jailed <= 0 && !downed && !shopOpen && !picking) { e.preventDefault(); openChat(null); }
   }
   if (e.code === 'KeyR' && !e.repeat) { // put the view back to normal
     cam.pitch = 0.18;
@@ -5762,6 +5860,7 @@ canvas.addEventListener('click', () => {
 });
 canvas.addEventListener('mousedown', (e) => {
   dragging = true;
+  if (e.button === 0 && driving && truck.army && truck.flames && document.pointerLockElement === canvas) return fireRocket(); // in a fighter, left click looses a missile
   if (e.button === 2) aimHeld = true;
   // Left click shoots, but only once the mouse is captured (the first click captures it).
   if (e.button === 0 && gun.equipped && document.pointerLockElement === canvas) shotQueued = true;
@@ -5841,6 +5940,78 @@ function updateStreetLamps() {
     light.position.set(spot.x, spot.y - 0.45, spot.z);
     light.intensity = 46 * on * (1 - THREE.MathUtils.smoothstep(far, 26, 44));  // (faded right out before it is handed on to another lamp)
   });
+}
+// --- Fighter jets: missiles -----------------------------------------------------------------------------
+// Flying one of the fighters, left click fires a small missile from under a wing (left, then right). It flies
+// straight ahead on a tail of flame and smoke and bursts on whatever it meets: the ground, a wall, the sea, somebody.
+const rockets = [], bursts = [];
+let rocketWait = 0, rocketSide = 1, rocketTold = null;
+const rocketKit = { body: new THREE.MeshStandardMaterial({ color: 0xe8e6de, roughness: 0.5 }), tip: new THREE.MeshStandardMaterial({ color: 0xc0281e, roughness: 0.5 }), fire: new THREE.MeshBasicMaterial({ color: 0xffb040 }) };
+function fireRocket() {
+  if (!driving || !truck.army || !truck.flames || rocketWait > 0 || trip) return;
+  rocketWait = 0.4;
+  rocketSide = -rocketSide;
+  const jet = truck.group, missile = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.3, 8).rotateX(Math.PI / 2), rocketKit.body), tip = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.3, 8).rotateX(Math.PI / 2), rocketKit.tip), fire = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.9, 8).rotateX(-Math.PI / 2), rocketKit.fire);
+  tip.position.z = 0.8; fire.position.z = -1.05;
+  for (let fin = 0; fin < 4; fin++) { const blade = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.22, 0.24), rocketKit.body); blade.rotation.z = fin * Math.PI / 2; blade.position.z = -0.52; blade.position.x = Math.sin(fin * Math.PI / 2) * -0.1; blade.position.y = Math.cos(fin * Math.PI / 2) * 0.1; missile.add(blade); }
+  missile.add(body, tip, fire);
+  jet.updateMatrixWorld(true);
+  missile.position.copy(jet.localToWorld(new THREE.Vector3(rocketSide * 2.6, 1.6, 1.2)));
+  missile.quaternion.copy(jet.quaternion);
+  missile.userData.everywhere = true;
+  scene.add(missile);
+  rockets.push({ mesh: missile, way: new THREE.Vector3(0, 0, 1).applyQuaternion(jet.quaternion).normalize(), speed: Math.max(40, truck.speed) + 120, life: 4, smoke: 0 });
+  sfx('whoosh'); sfx('shot');
+}
+function burstAt(at, big = true) {
+  const flash = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), new THREE.MeshBasicMaterial({ color: big ? 0xffc060 : 0xc8c8c8, transparent: true, opacity: big ? 0.95 : 0.4, depthWrite: false }));
+  flash.position.copy(at);
+  flash.userData.everywhere = true;
+  scene.add(flash);
+  bursts.push({ mesh: flash, age: 0, life: big ? 0.45 : 1.1, from: big ? 1.2 : 0.25, to: big ? 7 : 1.3, fade: big ? 0.95 : 0.4 });
+  if (!big) return;
+  const smoke = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), new THREE.MeshBasicMaterial({ color: 0x2a2826, transparent: true, opacity: 0.7, depthWrite: false }));
+  smoke.position.copy(at); smoke.userData.everywhere = true;
+  scene.add(smoke);
+  bursts.push({ mesh: smoke, age: 0, life: 2.6, from: 2, to: 9, fade: 0.7, rise: 2.2 });
+  sfx('crash'); sfx('thunder');
+  hitStop = Math.max(hitStop, 0.03);
+  // Whoever is within seven metres is finished; so is he, if he is standing there.
+  let killed = 0;
+  const near = (one) => Math.hypot(one.group.position.x - at.x, one.group.position.z - at.z) < 7 && Math.abs(one.group.position.y - at.y) < 6;
+  for (const one of [...npcs, ...(npcs.cashiers || []), ...(npcs.officers || [])]) if (!one.away && one.state !== 'dead' && !(one.dead > 0) && near(one)) { try { hitNpc(one, at, 9999, 'back'); killed++; } catch { /* (somebody who cannot be hurt) */ } }
+  if (!driving && near(player)) hurtPlayer(70);
+  noiseAt(npcs, at.x, at.z, 120);
+  if (killed || (at.x < 1300 && at.y < 60)) policeKnow(killed ? 3 : 2);        // (far out at sea, nobody is there to mind)
+}
+function updateRockets(dt) {
+  rocketWait -= dt;
+  if (driving && truck.army && truck.flames) { if (rocketTold !== truck) { rocketTold = truck; toast('Fighter jet. Left click fires a missile.'); } } else rocketTold = null;
+  for (let n = rockets.length - 1; n >= 0; n--) {
+    const rocket = rockets[n], at = rocket.mesh.position, step = rocket.speed * dt;
+    const wall = rayToObstacle(at, rocket.way, step);
+    at.addScaledVector(rocket.way, Math.min(step, wall));
+    rocket.life -= dt;
+    rocket.smoke -= dt;
+    if (rocket.smoke <= 0) { rocket.smoke = 0.03; burstAt(at, false); }                            // its trail
+    const ground = Math.max(terrainAt(at.x, at.z), 0.1), person = [...npcs, ...(npcs.cashiers || [])].some((one) => !one.away && one.state !== 'dead' && Math.hypot(one.group.position.x - at.x, one.group.position.z - at.z) < 1.6 && at.y - one.group.position.y < 2.2 && at.y > one.group.position.y - 0.5);
+    if (wall < step || at.y <= ground || rocket.life <= 0 || person) {
+      at.y = Math.max(at.y, ground + 0.3);
+      scene.remove(rocket.mesh);
+      rockets.splice(n, 1);
+      burstAt(at, true);
+    }
+  }
+  for (let n = bursts.length - 1; n >= 0; n--) {
+    const burst = bursts[n];
+    burst.age += dt;
+    const t = Math.min(1, burst.age / burst.life);
+    burst.mesh.scale.setScalar(burst.from + (burst.to - burst.from) * (1 - (1 - t) * (1 - t)));
+    burst.mesh.material.opacity = burst.fade * (1 - t);
+    if (burst.rise) burst.mesh.position.y += burst.rise * dt;
+    if (t >= 1) { scene.remove(burst.mesh); burst.mesh.geometry.dispose(); burst.mesh.material.dispose(); bursts.splice(n, 1); }
+  }
 }
 const blobs = (() => {
   const canvas = document.createElement('canvas');
@@ -6359,6 +6530,7 @@ if (lizardInReach) { killIguana(lizardInReach); playStrike('punch'); }
     updateStrangle(dt, input);
     updateMelee(dt, input);
     updatePlayer(player, input, cam.yaw, dt, MAP_SIZE / 2);
+    if (player.hitWall) { player.hitWall = false; sfx('bump'); } // ran flat out into something solid
     if (player.fell > 15 && !downed) { // a long way down: it hurts, and from high enough it kills
       const harm = Math.round((player.fell - 15) * 5);
       sfx('land');
@@ -6539,6 +6711,7 @@ if (lizardInReach) { killIguana(lizardInReach); playStrike('punch'); }
   updateSmuggle();
   notePlace(dt);
   updateWitness(dt);
+  updateRockets(dt);
   updateGore(dt);
   updateRental();
   updateArmy(dt);
@@ -6650,6 +6823,7 @@ if (lizardInReach) { killIguana(lizardInReach); playStrike('punch'); }
   { const song = (inCar || earphones) ? nowPlaying() : ''; if (song && song !== updateRadio.song) toast(`♪ Block FM: "${song}"`); updateRadio.song = song; } // a new song has come on
   if (testView.has('soundtest') && Math.floor(time / 3) !== updateRadio.said) { updateRadio.said = Math.floor(time / 3); console.log('RADIO ' + radioState()); } // ?soundtest reports what is playing
   updateSound(dt, {
+    ...heardNear(here, dt),
     position: here,
     onFoot: !driving && !boating && player.downTime < 0 && jailed <= 0,
     onGround: player.onGround,

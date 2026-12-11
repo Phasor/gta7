@@ -135,7 +135,8 @@ export function updateTruck(truck, input, dt, halfMap) {
   truck.steer += (input.steer * fullLock - truck.steer) * Math.min(1, 6 * dt);
   // Tyres only grip so hard. The car can turn its nose faster than it can change the way it is actually going,
   // so cornered too fast (or with the handbrake on) the tail steps out and it slides, scrubbing off speed.
-  const grip = input.handbrake ? 4.5 : truck.bike ? 9 : 11.5, pace = Math.abs(truck.speed);
+  const grip = (input.handbrake ? 4.5 : truck.bike ? 9 : 11.5) * (input.throttle < 0 && speed > 6 && !input.handbrake ? 0.8 : 1), pace = Math.abs(truck.speed); // (braking hard throws the weight forward: the back goes light)
+  truck.locked = !truck.plane && ((input.handbrake && pace > 4) || (input.throttle < 0 && speed > 10)); // wheels locked up: they squeal and leave rubber
   const wantTurn = (truck.speed / WHEELBASE) * Math.tan(truck.steer), mostTurn = pace > 3 ? grip / pace : 1e6;
   truck.heading += THREE.MathUtils.clamp(wantTurn, -mostTurn * (input.handbrake ? 3 : 1.7), mostTurn * (input.handbrake ? 3 : 1.7)) * dt;
   if (truck.going === undefined || pace < 3 || truck.speed < 0) truck.going = truck.heading;
@@ -158,7 +159,7 @@ export function updateTruck(truck, input, dt, halfMap) {
 
   // Bumping into things: check the front, middle and back of the truck, and
   // shove it out of anything solid. Hitting something kills most of the speed.
-  let hit = false;
+  let hit = false, shoveX = 0, shoveZ = 0;
   for (const along of [1.9, 0, -1.9]) {
     probe.set(position.x + forwardX * along, position.y, position.z + forwardZ * along);
     pushed.copy(probe);
@@ -166,10 +167,19 @@ export function updateTruck(truck, input, dt, halfMap) {
     if (pushed.x !== probe.x || pushed.z !== probe.z) {
       position.x += pushed.x - probe.x;
       position.z += pushed.z - probe.z;
+      shoveX += pushed.x - probe.x; shoveZ += pushed.z - probe.z;
       hit = true;
     }
   }
-  if (hit) truck.speed *= Math.max(0, 1 - 7 * dt);
+  // A real crash (fast, and head on): it stops dead, bounces back off whatever it hit, and rocks on its springs.
+  // A glancing scrape along a wall only drags the speed down.
+  const headOn = hit ? -(shoveX * forwardX + shoveZ * forwardZ) * Math.sign(speed) / Math.max(1e-4, Math.abs(speed) * dt) : 0;
+  if (hit && !truck.wasHit && Math.abs(speed) > 6 && headOn > 0.5 && !truck.plane) {
+    truck.speed = -speed * 0.16;
+    truck.pitchV = (truck.pitchV || 0) + Math.sign(speed) * Math.min(1.5, Math.abs(speed) * 0.09);
+    truck.rollV = (truck.rollV || 0) + (Math.random() - 0.5) * 0.9;
+  } else if (hit) truck.speed *= Math.max(0, 1 - 7 * dt);
+  truck.wasHit = hit;
   truck.bump = hit ? Math.abs(speed) : 0; // how fast it was going when it hit something (for dents)
 
   const limit = halfMap - 3;
@@ -210,7 +220,9 @@ export function updateTruck(truck, input, dt, halfMap) {
       tone.frequency.setTargetAtTime(240 + pace * 70, now, 0.08);
       volume.gain.setTargetAtTime(Math.min(0.05, pace * 0.007) * (input.throttle ? 1 : 0.6), now, 0.1);
     } else {
-      const note = voice.base + pace * voice.rise + (input.throttle ? voice.kick : 0);
+      // Gears: the note climbs through each gear, drops as it changes up, and climbs again.
+      const span = Math.max(7, (truck.topSpeed || TOP_SPEED) / 4), gear = Math.min(3, Math.floor(pace / span)), revs = gear ? 0.45 + 0.55 * Math.min(1.3, (pace - gear * span) / span) : pace / span;
+      const note = truck.plane ? voice.base + pace * voice.rise + (input.throttle ? voice.kick : 0) : voice.base + revs * span * voice.rise * (1.6 + gear * 0.5) + (input.throttle ? voice.kick : 0);
       tone.frequency.setTargetAtTime(note, now, 0.1);
       tone2?.frequency.setTargetAtTime(note * voice.ratio, now, 0.1);
       muffle?.frequency.setTargetAtTime(voice.cut * (input.throttle ? 1.6 : 1) * (1 + pace / 40), now, 0.12);

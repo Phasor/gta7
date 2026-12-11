@@ -106,6 +106,8 @@ const SOUNDS = {
   retch: () => { noise(0.5, { freq: 300, to: 120, volume: 0.3, attack: 0.08 }); tone(140, 0.45, { type: 'sawtooth', to: 70, volume: 0.12, attack: 0.08 }); },
   mosquito: () => { tone(640, 0.22, { type: 'sawtooth', to: 720, volume: 0.03, attack: 0.05 }); tone(1400, 0.03, { type: 'square', volume: 0.03, delay: 0.24 }); },
   boom: () => { tone(70, 0.5, { type: 'sine', to: 28, volume: 0.55 }); noise(0.55, { freq: 900, to: 90, volume: 0.5 }); noise(0.3, { filter: 'bandpass', freq: 2600, q: 1.5, volume: 0.22, delay: 0.02 }); for (let i = 0; i < 5; i++) tone(1800 + Math.random() * 2600, 0.07, { volume: 0.03, delay: 0.12 + i * 0.07 }); }, // a car hitting something hard: the thud, the crunch of metal, and bits tinkling down
+  bump: () => { tone(85, 0.12, { to: 50, volume: 0.16 }); noise(0.1, { freq: 420, volume: 0.14 }); },                                             // running into a wall
+  carDoor: () => { tone(130, 0.11, { to: 58, volume: 0.3 }); noise(0.07, { freq: 900, volume: 0.3 }); tone(1900, 0.03, { type: 'square', volume: 0.025, delay: 0.015 }); }, // a car door shutting: a solid clunk, and the latch
   thud: () => { tone(95, 0.16, { to: 50, volume: 0.3 }); noise(0.14, { freq: 500, volume: 0.25 }); },
   skid: () => noise(0.35, { filter: 'bandpass', freq: 1500 + Math.random() * 500, q: 7, volume: 0.07, attack: 0.04 }),
   bell: () => { for (let ring = 0; ring < 14; ring++) { tone(1900, 0.09, { type: 'square', volume: 0.05, delay: ring * 0.11 }); tone(2850, 0.09, { volume: 0.04, delay: ring * 0.11 }); } }, // the prison bell: a long, hard electric ring
@@ -163,7 +165,65 @@ export function sfx(name) {
 // --- Sounds that follow what is going on ---------------------------------------------
 
 let last = null, travelled = 0, swum = 0, wasOnGround = true, wasWading = false;
-let doorsBefore = [], birdTimer = 2, cricketTimer = 0, siren = false, jungleTimer = 1;
+let doorsBefore = [], birdTimer = 2, cricketTimer = 0, siren = false, jungleTimer = 1, sirenTimer = 0, talkTimer = 2, passers = null;
+
+// A police siren: wee-ooo, wee-ooo. Loud when they first come after him; faint when it is streets away.
+function wail(count, volume) {
+  const osc = ctx.createOscillator(), gain = ctx.createGain(), t = ctx.currentTime + 0.05, WAIL = 1.5;
+  osc.type = 'triangle';
+  for (let n = 0; n < count; n++) {
+    osc.frequency.setValueAtTime(600, t + n * WAIL);
+    osc.frequency.linearRampToValueAtTime(1020, t + n * WAIL + 0.45);   // wee
+    osc.frequency.linearRampToValueAtTime(560, t + n * WAIL + WAIL);    // ooo
+  }
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.linearRampToValueAtTime(volume, t + 0.3);
+  gain.gain.setValueAtTime(volume, t + count * WAIL - 0.4);
+  gain.gain.linearRampToValueAtTime(0.0001, t + count * WAIL);
+  osc.connect(gain).connect(master);
+  osc.start(t);
+  osc.stop(t + count * WAIL + 0.05);
+}
+// Somebody talking close by: not words you can make out, just the rise and fall of a voice (deeper for a man).
+function mumble(high, volume) {
+  const t = ctx.currentTime + 0.02, voice = ctx.createOscillator(), mouth = ctx.createBiquadFilter(), gain = ctx.createGain();
+  const pitch = (high ? 195 : 108) * (0.85 + Math.random() * 0.35), words = 3 + ((Math.random() * 5) | 0);
+  voice.type = 'sawtooth'; mouth.type = 'bandpass'; mouth.Q.value = 2.2;
+  let at = t;
+  for (let i = 0; i < words; i++) {
+    const long = 0.09 + Math.random() * 0.13;
+    voice.frequency.setValueAtTime(pitch * (0.9 + Math.random() * 0.3), at);
+    voice.frequency.linearRampToValueAtTime(pitch * (0.85 + Math.random() * 0.25), at + long);
+    mouth.frequency.setValueAtTime(380 + Math.random() * 900, at);
+    mouth.frequency.linearRampToValueAtTime(380 + Math.random() * 900, at + long);
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.linearRampToValueAtTime(volume * TONE_BOOST, at + 0.03);
+    gain.gain.linearRampToValueAtTime(0.0001, at + long);
+    at += long + (Math.random() < 0.25 ? 0.16 : 0.03);
+  }
+  voice.connect(mouth).connect(gain).connect(master);
+  voice.start(t);
+  voice.stop(at + 0.05);
+}
+// Other people's cars: each one near him is heard, its engine rising as it comes and falling away as it goes
+// past, with the hiss of its tyres on the road. (The three nearest: more than that is just the city's rumble.)
+function passing(state) {
+  if (!passers) passers = [0, 1, 2].map(() => {
+    const osc = ctx.createOscillator(), muffle = ctx.createBiquadFilter(), level = ctx.createGain(), hiss = ctx.createBufferSource(), band = ctx.createBiquadFilter(), tyres = ctx.createGain();
+    osc.type = 'sawtooth'; osc.frequency.value = 60; muffle.type = 'lowpass'; muffle.frequency.value = 380; level.gain.value = 0;
+    osc.connect(muffle).connect(level).connect(master); osc.start();
+    hiss.buffer = noiseBuffer; hiss.loop = true; band.type = 'bandpass'; band.frequency.value = 1100; band.Q.value = 0.6; tyres.gain.value = 0;
+    hiss.connect(band).connect(tyres).connect(master); hiss.start();
+    return { osc, level, tyres };
+  });
+  const t = ctx.currentTime, damp = state.underwater ? 0 : state.indoors ? 0.25 : state.inCar ? 0.45 : 1;
+  passers.forEach((one, i) => {
+    const car = state.cars?.[i], close = car ? Math.max(0, 1 - car.d / 48) ** 2 : 0;
+    if (car) one.osc.frequency.setTargetAtTime((58 + car.speed * 5) * (1 + Math.max(-25, Math.min(25, car.closing)) * 0.006), t, 0.12);
+    one.level.gain.setTargetAtTime(close * 0.1 * damp, t, 0.15);
+    one.tyres.gain.setTargetAtTime(close * Math.min(1, (car?.speed || 0) / 12) * 0.05 * damp, t, 0.15);
+  });
+}
 
 // state: { position, onFoot, onGround, swimming, wading, indoors, night, wanted, doors: [how open each door is, 0 to 1] }
 export function updateSound(dt, state) {
@@ -210,23 +270,19 @@ export function updateSound(dt, state) {
   }
 
   // The police siren: when they first come after him it wails twice (wee-ooo, wee-ooo) and then stops.
-  if (state.wanted && !siren) {
-    siren = true;
-    const osc = ctx.createOscillator(), gain = ctx.createGain(), t = ctx.currentTime + 0.05, WAIL = 1.5;
-    osc.type = 'triangle';
-    for (let n = 0; n < 2; n++) {
-      osc.frequency.setValueAtTime(600, t + n * WAIL);
-      osc.frequency.linearRampToValueAtTime(1020, t + n * WAIL + 0.45);   // wee
-      osc.frequency.linearRampToValueAtTime(560, t + n * WAIL + WAIL);    // ooo
+  // ...and for as long as they are after him, more of them can be heard coming, further off.
+  if (state.wanted && !siren) { siren = true; sirenTimer = 7 + Math.random() * 4; wail(2, 0.15); }
+  else if (state.wanted && (sirenTimer -= dt) <= 0) { sirenTimer = 8 + Math.random() * 6; wail(2, state.indoors ? 0.015 : 0.04); }
+  else if (!state.wanted) siren = false;
+  try {
+    passing(state);
+    // People near him talk among themselves as he goes by.
+    if (state.talkers?.length && !state.underwater && (talkTimer -= dt) <= 0) {
+      talkTimer = 1.6 + Math.random() * 3.6;
+      const one = state.talkers[(Math.random() * state.talkers.length) | 0];
+      mumble(one.high, 0.04 * Math.max(0.15, 1 - one.d / 9) * (state.inCar ? 0.4 : 1));
     }
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.linearRampToValueAtTime(0.15, t + 0.05);
-    gain.gain.setValueAtTime(0.15, t + 2 * WAIL - 0.2);
-    gain.gain.linearRampToValueAtTime(0.0001, t + 2 * WAIL);
-    osc.connect(gain).connect(master);
-    osc.start(t);
-    osc.stop(t + 2 * WAIL + 0.05);
-  } else if (!state.wanted) siren = false;
+  } catch { /* never let a sound break the game */ }
   try { ambience(dt, state); } catch { /* never let a sound break the game */ }
 }
 
@@ -271,6 +327,7 @@ function ambience(dt, state) {
     const pick = Math.random();
     if (coast > 0.4 && !state.night && pick < 0.5) { for (let cry = 0; cry < 3; cry++) tone(1500 + Math.random() * 300, 0.22, { to: 950, volume: 0.012, delay: cry * 0.3, attack: 0.03 }); }       // gulls
     else if (city > 0.5 && pick < 0.6) { tone(392, 0.45, { type: 'square', volume: 0.005 }); tone(494, 0.45, { type: 'square', volume: 0.004 }); }                                              // a horn, streets away
+    else if (city > 0.5 && pick > 0.84) wail(2, 0.009);                                                                                                                                    // a siren, a long way off
     else if (city > 0.2) { for (let bark = 0; bark < 2 + ((Math.random() * 2) | 0); bark++) noise(0.09, { filter: 'bandpass', freq: 650, q: 2, volume: 0.012, delay: bark * 0.28 }); }          // a dog somewhere
   }
 }
